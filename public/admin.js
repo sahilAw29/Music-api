@@ -29,7 +29,8 @@ function downloadCsv(filename, rows) {
 async function overview() {
   const d = await api('stats'); if (d.error) return toast(d.error, 'er');
   const sys = d.sys || {};
-  $('#sysbar').innerHTML = `<div class="row wrapr"><div class="grow"><h3>System health</h3><span class="mu small">DB: <b class="${sys.dbOk ? 'ok' : 'er'}">${sys.dbOk ? 'Connected' : 'Disconnected'}</b> · Uptime: <b>${fmtUp(sys.uptime)}</b> · Memory: <b>${sys.memMb || 0} MB</b> · Key cache: <b>${sys.keyCacheSize || 0}</b> · Media buffer: <b>${sys.mediaEntries || 0} (${sys.mediaMb || 0} MB)</b></span></div><button class="btn g s" id="ov-ref">Refresh</button><button class="btn g s" id="ov-cc">Clear cache</button></div>`;
+  $('#sysbar').innerHTML = `<div class="row wrapr"><div class="grow"><h3>System health</h3><span class="mu small">DB: <b class="${sys.dbOk ? 'ok' : 'er'}">${sys.dbOk ? 'Connected' : 'Disconnected'}</b> · Uptime: <b>${fmtUp(sys.uptime)}</b> · Memory: <b>${sys.memMb || 0} MB</b> · Key cache: <b>${sys.keyCacheSize || 0}</b> · Media buffer: <b>${sys.mediaEntries || 0} (${sys.mediaMb || 0} MB)</b></span></div><button class="btn v s" id="ov-git" type="button">GitHub Update</button><button class="btn g s" id="ov-ref">Refresh</button><button class="btn g s" id="ov-cc">Clear cache</button></div>`;
+  $('#ov-git').onclick = () => runGitUpdate($('#ov-git'));
   $('#ov-ref').onclick = () => overview();
   $('#ov-cc').onclick = async () => { await api('cache/clear', 'POST'); toast('Cache cleared'); overview(); };
   const w = d.sw;
@@ -334,6 +335,22 @@ $('#at-run').onclick = async () => {
   $('#at-run').disabled = false;
 };
 $('#at-cc').onclick = async () => { await api('cache/clear', 'POST'); toast('Server cache cleared'); };
+async function runGitUpdate(btn, out) {
+  const orig = btn.textContent;
+  btn.disabled = true; btn.textContent = 'Updating…';
+  if (out) out.innerHTML = '<span class="mu small">Pulling latest changes from GitHub…</span>';
+  const r = await api('github/update', 'POST');
+  btn.disabled = false; btn.textContent = orig;
+  if (r.error) {
+    if (out) out.innerHTML = `<span class="pill er">${esc(r.error)}</span>`;
+    return toast(r.error, 'er');
+  }
+  const msg = r.msg || (r.updated ? `Updated (${r.before} → ${r.after})` : `Already up to date (${r.after})`);
+  if (out) out.innerHTML = `<span class="pill ok">${esc(msg)}</span>${r.commitMsg ? ` <span class="mu small">${esc(r.commitMsg)}</span>` : ''}`;
+  toast(msg);
+  if (r.updated) setTimeout(() => location.reload(), 900);
+}
+if ($('#st-git')) $('#st-git').onclick = () => runGitUpdate($('#st-git'), $('#st-health'));
 $('#st-ping').onclick = async () => {
   $('#st-ping').disabled = true; $('#st-health').innerHTML = '<span class="mu small">Testing upstreams…</span>';
   const r = await api('upstream/test', 'POST'); $('#st-ping').disabled = false;
