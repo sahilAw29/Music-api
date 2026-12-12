@@ -162,17 +162,14 @@ async function playground() {
 }
 
 /* ── SETTINGS ── */
-const SF = ['upstream', 'upstream2', 'teraboxUpstream', 'igUpstream', 'defaultRpm', 'freeDays', 'freeAudio', 'freeVideo', 'freeSearch', 'banner', 'googleClientId', 'smtpHost', 'smtpPort', 'smtpUser', 'smtpFrom'];
+const SF = ['upstream', 'upstream2', 'teraboxUpstream', 'igUpstream', 'defaultRpm', 'freeDays', 'freeAudio', 'freeVideo', 'freeSearch', 'banner', 'googleClientId'];
 async function settings() {
   const s = await loadSettings();
   if (s.error) return toast(s.error, 'er');
   for (const k of SF) { const el = $('#st-' + k); if (el) el.value = s[k] ?? ''; }
   $('#st-blockedIps').value = (s.blockedIps || []).join(', ');
-  $('#st-smtpPass').value = '';
-  $('#st-smtpPass').placeholder = s.smtpConfigured ? 'Configured — leave blank to keep' : '16-char app password';
   $('#st-googleClientSecret').value = '';
   $('#st-googleClientSecret').placeholder = s.googleSecretConfigured ? 'Configured — leave blank to keep' : 'GOCSPX-...';
-  if ($('#st-requireEmailOtp')) $('#st-requireEmailOtp').checked = !!s.requireEmailOtp;
   $('#st-maintenance').checked = !!s.maintenance; for (const e of ['audio', 'video', 'search', 'flac', 'suggest', 'artist', 'trending', 'terabox', 'ig']) $('#st-on-' + e).checked = !(s.off || []).includes(e);
 }
 
@@ -344,18 +341,9 @@ $('#st-ping').onclick = async () => {
   const badge = (lbl, o) => `<span class="pill ${o.ok ? 'ok' : 'er'}">${lbl}: ${o.ok ? `HTTP ${o.status} (${o.ms}ms)` : esc(o.error || 'Down')}</span>`;
   $('#st-health').innerHTML = badge('Primary', r.primary) + ' ' + badge('Backup', r.backup) + ` <span class="mu small">Active: <b>${esc(r.active)}</b></span>`;
 };
-$('#st-smtp-test').onclick = async () => {
-  $('#st-smtp-test').disabled = true; $('#st-health').innerHTML = '<span class="mu small">Testing SMTP email delivery…</span>';
-  const r = await api('smtp/test', 'POST'); $('#st-smtp-test').disabled = false;
-  $('#st-health').innerHTML = r.ok ? `<span class="pill ok">${esc(r.msg || 'SMTP OK')}</span>` : `<span class="pill er">${esc(r.error || 'SMTP failed')}</span>`;
-};
-
-if ($('#st-smtpPass')) $('#st-smtpPass').oninput = () => {
-  if ($('#st-smtpPass').value && $('#st-smtpHost').value.trim() && $('#st-smtpUser').value.trim() && $('#st-requireEmailOtp')) $('#st-requireEmailOtp').checked = true;
-};
 $('#sv').onclick = async () => {
   const g = i => $('#st-' + i).value;
-  const r = await api('settings', 'POST', { upstream: g('upstream'), upstream2: g('upstream2'), teraboxUpstream: g('teraboxUpstream'), igUpstream: g('igUpstream'), defaultRpm: g('defaultRpm'), freeDays: g('freeDays'), freeAudio: g('freeAudio'), freeVideo: g('freeVideo'), freeSearch: g('freeSearch'), banner: g('banner'), googleClientId: g('googleClientId'), googleClientSecret: g('googleClientSecret'), smtpHost: g('smtpHost'), smtpPort: g('smtpPort'), smtpUser: g('smtpUser'), smtpPass: g('smtpPass'), smtpFrom: g('smtpFrom'), blockedIps: $('#st-blockedIps').value, requireEmailOtp: $('#st-requireEmailOtp') ? $('#st-requireEmailOtp').checked : false, maintenance: $('#st-maintenance').checked, off: ['audio', 'video', 'search', 'flac', 'suggest', 'artist', 'trending', 'terabox', 'ig'].filter(x => !$('#st-on-' + x).checked) });
+  const r = await api('settings', 'POST', { upstream: g('upstream'), upstream2: g('upstream2'), teraboxUpstream: g('teraboxUpstream'), igUpstream: g('igUpstream'), defaultRpm: g('defaultRpm'), freeDays: g('freeDays'), freeAudio: g('freeAudio'), freeVideo: g('freeVideo'), freeSearch: g('freeSearch'), banner: g('banner'), googleClientId: g('googleClientId'), googleClientSecret: g('googleClientSecret'), blockedIps: $('#st-blockedIps').value, maintenance: $('#st-maintenance').checked, off: ['audio', 'video', 'search', 'flac', 'suggest', 'artist', 'trending', 'terabox', 'ig'].filter(x => !$('#st-on-' + x).checked) });
   if (r.error) return toast(r.error, 'er'); S = r.settings || S; await settings(); toast('Settings saved');
 };
 $('#cc').onclick = async () => { await api('cache/clear', 'POST'); toast('Media & key cache cleared'); };

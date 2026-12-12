@@ -46,46 +46,6 @@ if (menuBtn && mobDrawer) {
 // copy button on every code block marked .cp
 document.querySelectorAll('pre.cp').forEach(pre => { const b = document.createElement('button'); b.className = 'cpb'; b.type = 'button'; b.textContent = 'Copy'; pre.appendChild(b); });
 
-// home page quick sign-up + inline email OTP verification
-const qf = document.getElementById('quick-reg');
-if (qf) {
-  const qotpBox = document.getElementById('qotp-box'), qsub = document.getElementById('qsub'), msg = document.getElementById('qmsg');
-  const qcode = document.getElementById('qotp-code'), qgo = document.getElementById('qotp-go'), qres = document.getElementById('qotp-resend');
-  let qPending = null;
-  const qPost = async (url, body, btn) => {
-    if (btn) btn.disabled = true;
-    msg.textContent = '';
-    try {
-      const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      const j = await r.json();
-      if (j.ok) return location = '/dashboard';
-      if (j.needVerify) {
-        qPending = { email: j.email, purpose: j.purpose };
-        if (qotpBox) qotpBox.hidden = false;
-        if (qsub) qsub.hidden = true;
-        msg.textContent = j.msg || ('Verification code sent to ' + j.email);
-        if (qcode) qcode.focus();
-      } else {
-        msg.textContent = j.error || j.msg || 'Could not create account.';
-      }
-    } catch { msg.textContent = 'Network error, try again.'; }
-    if (btn) btn.disabled = false;
-  };
-  qf.onsubmit = e => {
-    e.preventDefault();
-    if (qPending && qotpBox && !qotpBox.hidden) {
-      return qPost('/auth/verify-code', { email: qPending.email, purpose: qPending.purpose, code: qcode?.value || '' }, qgo);
-    }
-    qPost('/auth/register', {
-      name: document.getElementById('qname').value,
-      email: document.getElementById('qemail').value,
-      password: document.getElementById('qpw').value
-    }, qsub);
-  };
-  if (qgo) qgo.onclick = () => qPending && qPost('/auth/verify-code', { email: qPending.email, purpose: qPending.purpose, code: qcode?.value || '' }, qgo);
-  if (qres) qres.onclick = () => qPending && qPost('/auth/resend-code', { email: qPending.email, purpose: qPending.purpose }, qres);
-}
-
 // landing page multi-language SDK switcher
 const sdkHub = document.getElementById('sdk-hub');
 if (sdkHub) {

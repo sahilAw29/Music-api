@@ -256,51 +256,11 @@ const issueOtp = async (req, res, { email, purpose, name, hash, ip }) => {
   await Otp.deleteMany({ email, purpose });
   return res.status(503).json({ error: `Email verification SMTP not configured yet. Admin: set SMTP settings in ${AP} > Settings.` });
 };
-app.post('/auth/register', slow, async (req, res) => {
-  const ip = getIp(req), { name, password } = req.body, email = String(req.body.email || '').trim().toLowerCase();
-  if (!EMAIL_RE.test(email) || !password || password.length < 6) return res.status(400).json({ error: 'Enter a valid email and a password of 6+ characters.' });
-  if (await User.exists({ email })) return res.status(409).json({ error: 'Email already registered. Log in instead.' });
-  if (await User.exists({ signupIp: ip })) return res.status(403).json({ error: `Only 1 account allowed per IP address. Log in to your existing account or contact @${DEV}.` });
-  const cleanName = String(name || '').trim().slice(0, 40) || email.split('@')[0], pwHash = await bcrypt.hash(password, 10), s = await getSet();
-  if (isOtpRequired(s)) return issueOtp(req, res, { email, purpose: 'register', name: cleanName, hash: pwHash, ip });
-  const u = await User.create({ name: cleanName, email, hash: pwHash, signupIp: ip, lastIp: ip, emailVerified: false });
-  return loginOk(req, res, u);
-});
-app.post('/auth/login', slow, async (req, res) => {
-  const ip = getIp(req), email = String(req.body.email || '').trim().toLowerCase();
-  const u = await User.findOne({ email });
-  if (!u?.hash || !(await bcrypt.compare(req.body.password || '', u.hash))) return res.status(401).json({ error: 'Wrong email or password.' });
-  const s = await getSet();
-  if (isOtpRequired(s)) return issueOtp(req, res, { email, purpose: 'login', ip });
-  await User.updateOne({ _id: u._id }, { lastIp: ip });
-  return loginOk(req, res, u);
-});
-app.post('/auth/verify-code', slow, async (req, res) => {
-  const ip = getIp(req), email = String(req.body.email || '').trim().toLowerCase(), code = String(req.body.code || '').replace(/\D/g, ''), purpose = req.body.purpose === 'register' ? 'register' : 'login';
-  if (!EMAIL_RE.test(email) || code.length !== 6) return res.status(400).json({ error: 'Enter the 6-digit verification code.' });
-  const doc = await Otp.findOne({ email, purpose }).sort({ createdAt: -1 });
-  if (!doc || doc.expiresAt < new Date()) return res.status(400).json({ error: 'Verification code expired. Request a new code.' });
-  if (doc.attempts >= 5) return res.status(429).json({ error: 'Too many wrong codes. Request a new code.' });
-  if (doc.codeHash !== hashCode(email, code)) { await Otp.updateOne({ _id: doc._id }, { $inc: { attempts: 1 } }); return res.status(401).json({ error: 'Invalid verification code.' }); }
-  if (purpose === 'register') {
-    if (await User.exists({ email })) return res.status(409).json({ error: 'Email already registered. Log in instead.' });
-    if (await User.exists({ signupIp: ip })) return res.status(403).json({ error: `Only 1 account allowed per IP address. Log in to your existing account or contact @${DEV}.` });
-    const u = await User.create({ name: doc.name, email, hash: doc.hash, signupIp: ip, lastIp: ip, emailVerified: true });
-    await Otp.deleteMany({ email });
-    return loginOk(req, res, u);
-  }
-  const u = await User.findOneAndUpdate({ email }, { lastIp: ip, emailVerified: true }, { new: true });
-  if (!u) return res.status(404).json({ error: 'Account not found.' });
-  await Otp.deleteMany({ email });
-  return loginOk(req, res, u);
-});
-app.post('/auth/resend-code', slow, async (req, res) => {
-  const ip = getIp(req), email = String(req.body.email || '').trim().toLowerCase(), purpose = req.body.purpose === 'register' ? 'register' : 'login';
-  const cur = await Otp.findOne({ email, purpose }).sort({ createdAt: -1 });
-  if (!cur) return res.status(400).json({ error: 'Session expired. Submit the form again.' });
-  if (Date.now() - new Date(cur.createdAt).getTime() < 25000) return res.status(429).json({ error: 'Wait 25 seconds before requesting another code.' });
-  await issueOtp(req, res, { email, purpose, name: cur.name, hash: cur.hash, ip });
-});
+const googleOnly = (req, res) => res.status(410).json({ error: 'Email/password login is disabled. Please continue with Google.' });
+app.post('/auth/register', slow, googleOnly);
+app.post('/auth/login', slow, googleOnly);
+app.post('/auth/verify-code', slow, googleOnly);
+app.post('/auth/resend-code', slow, googleOnly);
 app.post('/auth/google', slow, async (req, res) => {
   const s = await getSet(), gid = (s.googleClientId || GID || '').trim();
   if (!gid) return res.status(400).json({ error: `Google Sign-Up not configured yet. Admin: add Google Client ID in ${AP} > Settings.` });
@@ -416,10 +376,9 @@ ${inp('nk-eps', 'Allowed endpoints (empty = all)', 'text', 'search,audio,video,f
 <section class="tab" id="t-db" hidden><div class="glass card"><div class="row wrapr"><select id="dbc"></select><input id="dbq" type="search" placeholder="Search email / key / name"><button class="btn g s" id="dbprev">Prev</button><button class="btn g s" id="dbnext">Next</button><span class="mu" id="dbp"></span></div></div>
 <div id="dbl"></div><div class="glass card"><h3>Add document</h3><textarea id="dbnew" spellcheck="false">{}</textarea><button class="btn s" id="dbadd">Insert</button></div></section>
 
-<section class="tab" id="t-settings" hidden><div class="glass card"><div class="row wrapr"><h3 class="grow">Global &amp; Upstream Settings</h3><button class="btn g s" id="st-smtp-test" type="button">Test SMTP</button><button class="btn g s" id="st-ping" type="button">Test Upstreams</button></div><div id="st-health" class="row wrapr"></div><div class="fgrid">${inp('st-upstream', 'Primary upstream URL', 'url')}${inp('st-upstream2', 'Backup upstream URL', 'url')}${inp('st-teraboxUpstream', 'Custom Terabox API URL (optional)', 'url')}${inp('st-igUpstream', 'Custom IG API URL (optional)', 'url')}${inp('st-defaultRpm', 'Default requests / min per key')}${inp('st-freeDays', 'Free key valid days')}${inp('st-freeAudio', 'Free audio limit')}${inp('st-freeVideo', 'Free video limit')}${inp('st-freeSearch', 'Free search limit')}${inp('st-banner', 'Site announcement banner (optional)', 'text', 'e.g. New Terabox & IG downloader APIs live!')}${inp('st-googleClientId', 'Google OAuth Client ID (for Google Sign-Up)', 'text', '123456-abc.apps.googleusercontent.com')}${inp('st-googleClientSecret', 'Google OAuth Client Secret (optional override)', 'password', 'GOCSPX-...')}${inp('st-smtpHost', 'SMTP Host (for Email OTP)', 'text', 'smtp.gmail.com')}${inp('st-smtpPort', 'SMTP Port', 'number', '465')}${inp('st-smtpUser', 'SMTP Email / User', 'email', 'yourname@gmail.com')}${inp('st-smtpPass', 'SMTP App Password', 'password', '16-char app password')}${inp('st-smtpFrom', 'SMTP From Email (optional)', 'email', 'noreply@yourdomain.com')}
+<section class="tab" id="t-settings" hidden><div class="glass card"><div class="row wrapr"><h3 class="grow">Global &amp; Upstream Settings</h3><button class="btn g s" id="st-ping" type="button">Test Upstreams</button></div><div id="st-health" class="row wrapr"></div><div class="fgrid">${inp('st-upstream', 'Primary upstream URL', 'url')}${inp('st-upstream2', 'Backup upstream URL', 'url')}${inp('st-teraboxUpstream', 'Custom Terabox API URL (optional)', 'url')}${inp('st-igUpstream', 'Custom IG API URL (optional)', 'url')}${inp('st-defaultRpm', 'Default requests / min per key')}${inp('st-freeDays', 'Free key valid days')}${inp('st-freeAudio', 'Free audio limit')}${inp('st-freeVideo', 'Free video limit')}${inp('st-freeSearch', 'Free search limit')}${inp('st-banner', 'Site announcement banner (optional)', 'text', 'e.g. New Terabox & IG downloader APIs live!')}${inp('st-googleClientId', 'Google OAuth Client ID (for Google Sign-In)', 'text', '123456-abc.apps.googleusercontent.com')}${inp('st-googleClientSecret', 'Google OAuth Client Secret (optional override)', 'password', 'GOCSPX-...')}
 <div class="f span2"><label for="st-blockedIps">Blocked IPs (comma or newline separated)</label><textarea id="st-blockedIps" style="min-height:76px" placeholder="e.g. 185.19.1.5, 45.22.10.1"></textarea></div></div>
-<div class="row wrapr tgs">${tog('st-on-audio', 'Audio on')}${tog('st-on-video', 'Video on')}${tog('st-on-search', 'Search on')}${tog('st-on-flac', 'FLAC on')}${tog('st-on-suggest', 'Suggest on')}${tog('st-on-artist', 'Artist on')}${tog('st-on-trending', 'Trending on')}${tog('st-on-terabox', 'Terabox on')}${tog('st-on-ig', 'IG on')}${tog('st-requireEmailOtp', 'Require Email OTP on Login/Signup (needs SMTP)')}${tog('st-maintenance', 'Maintenance mode (blocks all)')}</div>
-<div class="mu small" style="margin-top:8px"><b>SMTP Email OTP Setup (Gmail):</b> Enable 2-Step Verification on Google Account → create an <b>App Password</b> → set Host <code>smtp.gmail.com</code>, Port <code>465</code>, User <code>your@gmail.com</code>, Password <code>16-char App Password</code> → Save Settings → click <b>Test SMTP</b>. Leave <i>Require Email OTP</i> off to allow password login/signup immediately without SMTP.</div>
+<div class="row wrapr tgs">${tog('st-on-audio', 'Audio on')}${tog('st-on-video', 'Video on')}${tog('st-on-search', 'Search on')}${tog('st-on-flac', 'FLAC on')}${tog('st-on-suggest', 'Suggest on')}${tog('st-on-artist', 'Artist on')}${tog('st-on-trending', 'Trending on')}${tog('st-on-terabox', 'Terabox on')}${tog('st-on-ig', 'IG on')}${tog('st-maintenance', 'Maintenance mode (blocks all)')}</div>
 <div class="row"><button class="btn" id="sv">Save settings</button></div>
 <h3 class="danger">Danger zone</h3><div class="row wrapr"><button class="btn g s" id="cc">Clear media &amp; key cache</button><button class="btn g s" id="ra">Reset all usage</button><button class="btn r s" id="cl">Clear all logs</button></div></div></section></div>`,
   { nav: false, attr: ` data-admin="${esc(AP)}"`, src: ['https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js', `/admin.js?v=${V}`] });
@@ -639,7 +598,7 @@ app.get('/', wrap(async (req, res) => {
       <h2>START STREAMING MUSIC IN ONE KEY</h2>
       <p>Search songs, then stream lossless FLAC, audio and video with HTTP Range seeking. Start free with ${s.freeAudio > 0 ? s.freeAudio : 'unlimited'} audio plays, upgrade when your bot grows.</p>
       <div class="t-hero-btns">
-        <a class="btn big" href="${u ? '/dashboard' : '/login'}">${u ? 'Open dashboard' : "Let's start"}</a>
+        <a class="btn big" href="${u ? '/dashboard' : '/login'}">${u ? 'Open dashboard' : 'Sign in with Google'}</a>
         <a class="btn ghost-link" href="/docs">Read more</a>
       </div>
       ${brandStrip()}
@@ -778,7 +737,7 @@ audio_url = f<span class="s">"{BASE_URL}/api/audio?q={query}&amp;key={API_KEY}"<
       <div class="t-step-ava">01</div>
       <h3>Create Account</h3>
       <div class="t-stars" aria-hidden="true">★ ★ ★ ★ ★</div>
-      <p><span class="t-quote-mark">“</span>Sign up with email or Google in ten seconds—no credit card needed to start.<span class="t-quote-mark">”</span></p>
+      <p><span class="t-quote-mark">“</span>Sign in with Google in one click—no password or email verification needed.<span class="t-quote-mark">”</span></p>
     </div>
     <div class="t-step-item">
       <div class="t-step-ava">02</div>
@@ -816,22 +775,11 @@ audio_url = f<span class="s">"{BASE_URL}/api/audio?q={query}&amp;key={API_KEY}"<
       </div>
     ` : `
       <h2>GET YOUR KEY<span>start free today.</span></h2>
-      <p>Sign up with Google or verify your email code to unlock your free API key (1 account per IP).</p>
-      <form class="t-purple-form" id="quick-reg">
-        <input id="qname" type="text" placeholder="NAME" autocomplete="name">
-        <input id="qemail" type="email" placeholder="EMAIL" autocomplete="email" required>
-        <input id="qpw" type="password" placeholder="PASSWORD (6+ CHARS)" autocomplete="new-password" required>
-        <div id="qotp-box" class="qotp-box" hidden>
-          <input id="qotp-code" type="text" inputmode="numeric" maxlength="6" placeholder="ENTER 6-DIGIT EMAIL CODE">
-          <div class="row wrapr">
-            <button class="btn big" id="qotp-go" type="button">Verify &amp; Finish</button>
-            <button class="btn g s" id="qotp-resend" type="button">Resend Code</button>
-          </div>
-        </div>
-        <div class="msg" id="qmsg" role="alert"></div>
-        <button class="btn big" id="qsub" type="submit">Send Verification Code</button>
-        <a class="btn g big t-gbtn-link" href="/login#google"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.9-5.5 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.8 9.1-9.3 0-.6-.1-1.1-.2-1.6H12z"/></svg> Continue with Google</a>
-      </form>
+      <p>Sign in with your Google account in one click to unlock your free API key (1 account per IP).</p>
+      <div class="t-purple-form">
+        <a class="btn big t-gbtn-link" href="/auth/google/start"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.9-5.5 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.8 9.1-9.3 0-.6-.1-1.1-.2-1.6H12z"/></svg> Continue with Google</a>
+        <a class="btn g big" href="/login">Google Sign-In Page</a>
+      </div>
     `}
   </div>
 </div></section>
@@ -841,26 +789,15 @@ app.get('/login', wrap(async (req, res) => {
   if (await me(req)) return res.redirect('/dashboard');
   const s = await getSet(), gid = (s.googleClientId || GID || '').trim(), G = !!gid;
   const gIcon = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#4285F4" d="M21.6 12.2c0-.7-.1-1.4-.2-2H12v3.8h5.4c-.2 1.2-.9 2.3-2 3v2.5h3.2c1.9-1.7 3-4.3 3-7.3z"/><path fill="#34A853" d="M12 22c2.7 0 5-.9 6.6-2.4l-3.2-2.5c-.9.6-2 .9-3.4.9-2.6 0-4.9-1.8-5.7-4.2H3v2.6C4.6 19.7 8 22 12 22z"/><path fill="#FBBC05" d="M6.3 13.8c-.2-.6-.3-1.2-.3-1.8s.1-1.2.3-1.8V7.6H3C2.4 8.9 2 10.4 2 12s.4 3.1 1 4.4l3.3-2.6z"/><path fill="#EA4335" d="M12 5.9c1.5 0 2.8.5 3.9 1.5l2.9-2.9C17 2.9 14.7 2 12 2 8 2 4.6 4.3 3 7.6l3.3 2.6C7.1 7.7 9.4 5.9 12 5.9z"/></svg>`;
-  res.send(page('Log in · Nazriya API', `<div class="lock"><div class="glass card"><h2 id="ttl">Welcome back</h2><p class="mu">Email login requires verification code · 1 account per IP.</p>
-<div id="auth-fields"><div id="nm" hidden><label for="name">Name</label><input id="name" placeholder="Your name" autocomplete="name"></div><label for="email">Email</label><input id="email" type="email" autocomplete="email"><label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password">
-<button class="btn w mt" id="go">Log in</button></div>
-<div id="otp-box" hidden><p class="mu small" id="otp-sub">Enter the 6-digit verification code sent to your email.</p><label for="otp-code">6-Digit Code</label><input id="otp-code" type="text" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="one-time-code">
-<div class="row mt"><button class="btn grow" id="otp-go" type="button">Verify Code</button><button class="btn g s" id="otp-resend" type="button">Resend</button><button class="btn g s" id="otp-back" type="button">Back</button></div></div>
+  res.send(page('Sign in · Nazriya API', `<div class="lock"><div class="glass card"><h2 id="ttl">Sign in with Google</h2><p class="mu">Only Google Sign-In is enabled · 1 account per IP address.</p>
 <div class="msg" id="msg" role="alert"></div>
-<div class="or">or</div>${G ? `<div id="gbtn" class="gbtn"></div><a class="btn g w t-gbtn-mock" style="margin-top:10px" href="/auth/google/start">${gIcon}<span>Sign in via Google OAuth</span></a>` : `<button class="btn g w t-gbtn-mock" id="gbtn-setup" type="button">${gIcon}<span>Continue with Google</span></button>`}
-<p class="mu sw"><span id="sw">New here?</span> <a href="#" id="tg">Create account</a></p></div></div>`,
+${G ? `<a class="btn big w t-gbtn-link mt" href="/auth/google/start">${gIcon}<span>Continue with Google</span></a><div id="gbtn" class="gbtn mt"></div>` : `<button class="btn big w t-gbtn-mock mt" id="gbtn-setup" type="button">${gIcon}<span>Continue with Google</span></button>`}
+</div></div>`,
     {
-      head: G ? '<script src="https://accounts.google.com/gsi/client" async defer></script>' : '', script: `let reg=false,pending=null;const $=i=>document.getElementById(i);
+      head: G ? '<script src="https://accounts.google.com/gsi/client" async defer></script>' : '', script: `const $=i=>document.getElementById(i);
 const qp=new URLSearchParams(location.search).get('err');if(qp)$('msg').textContent=qp;
-$('tg').onclick=e=>{e.preventDefault();reg=!reg;pending=null;$('otp-box').hidden=true;$('auth-fields').hidden=false;$('nm').hidden=!reg;$('ttl').textContent=reg?'Create account':'Welcome back';$('go').textContent=reg?'Send verification code':'Log in';$('sw').textContent=reg?'Have an account?':'New here?';$('tg').textContent=reg?'Log in':'Create account';$('pw').autocomplete=reg?'new-password':'current-password';$('msg').textContent=''};
-async function post(u,b,btn){if(btn)btn.disabled=true;$('msg').textContent='';try{const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});const j=await r.json();if(j.ok)return location='/dashboard';if(j.needVerify){pending={email:j.email,purpose:j.purpose};$('auth-fields').hidden=true;$('otp-box').hidden=false;$('otp-sub').textContent=j.msg||('Code sent to '+j.email);$('otp-code').value='';$('otp-code').focus()}else{$('msg').textContent=j.error||j.msg||'Something went wrong.'}}catch{$('msg').textContent='Network error, try again.'}if(btn)btn.disabled=false}
-const go=()=>post(reg?'/auth/register':'/auth/login',{name:$('name').value,email:$('email').value,password:$('pw').value},$('go'));
-$('go').onclick=go;$('email').onkeydown=e=>e.key==='Enter'&&$('pw').focus();$('pw').onkeydown=e=>e.key==='Enter'&&go();
-$('otp-go').onclick=()=>pending&&post('/auth/verify-code',{email:pending.email,purpose:pending.purpose,code:$('otp-code').value},$('otp-go'));
-$('otp-code').onkeydown=e=>e.key==='Enter'&&$('otp-go').click();
-$('otp-resend').onclick=()=>pending&&post('/auth/resend-code',{email:pending.email,purpose:pending.purpose},$('otp-resend'));
-$('otp-back').onclick=()=>{pending=null;$('otp-box').hidden=true;$('auth-fields').hidden=false;$('msg').textContent=''};
-${G ? `window.onload=()=>{if(window.google){google.accounts.id.initialize({client_id:${JSON.stringify(gid)},callback:r=>post('/auth/google',{credential:r.credential})});google.accounts.id.renderButton($('gbtn'),{theme:'filled_black',shape:'pill',size:'large',width:320})}}` : `$('gbtn-setup').onclick=()=>{$('msg').textContent='Google Sign-Up requires Google Client ID in ${AP} > Settings.'};`}`
+async function post(u,b){$('msg').textContent='';try{const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});const j=await r.json();if(j.ok)return location='/dashboard';$('msg').textContent=j.error||j.msg||'Google sign-in failed.';}catch{$('msg').textContent='Network error, try again.';}}
+${G ? `window.onload=()=>{if(window.google){google.accounts.id.initialize({client_id:${JSON.stringify(gid)},callback:r=>post('/auth/google',{credential:r.credential})});google.accounts.id.renderButton($('gbtn'),{theme:'filled_black',shape:'pill',size:'large',width:320})}}` : `$('gbtn-setup').onclick=()=>{$('msg').textContent='Google Sign-In requires Google Client ID in ${AP} > Settings.'};`}`
     }));
 }));
 app.get('/dashboard', wrap(async (req, res) => {
