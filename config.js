@@ -7,7 +7,7 @@ module.exports = {
   ADMIN_PASS: 'sexy',   // password for the admin panel (change this to something strong!)
   ADMIN_PATH: '/nazriya',  // admin panel URL -> yoursite.com/nazriya
   ADMIN_DAYS: 30,          // admin stays logged in this many days (panel opens directly)
-  GOOGLE_CLIENT_ID: typeof process !== 'undefined' && process.env.GOOGLE_CLIENT_ID ? process.env.GOOGLE_CLIENT_ID : '',
+  GOOGLE_CLIENT_ID: typeof process !== 'undefined' && process.env.GOOGLE_CLIENT_ID ? process.env.GOOGLE_CLIENT_ID : '1015496474014-686bk9cn7qncie268lhmvsgev41sleco.apps.googleusercontent.com',
   GOOGLE_CLIENT_SECRET: typeof process !== 'undefined' && process.env.GOOGLE_CLIENT_SECRET ? process.env.GOOGLE_CLIENT_SECRET : '',
   SMTP_HOST: '', SMTP_PORT: 465, SMTP_USER: '', SMTP_PASS: '', SMTP_FROM: '', // email OTP SMTP
   DEVELOPER: 'heartfailer',                     // shown in every page footer

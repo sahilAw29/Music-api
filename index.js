@@ -575,6 +575,7 @@ const brandStrip = () => BRANDS.length ? `<div class="brands"><span>Works with</
 const appsShowcase = () => BRANDS.length ? `<section class="t-apps-sec"><div class="wrap"><div class="t-apps-head reveal"><span class="t-sec-tag"><i class="t-sq"></i> BUILT FOR MUSIC APPS &amp; BOTS</span><span class="mu small">Spotify · YouTube Music · Apple Music · SoundCloud · Telegram · Discord · IG · Terabox</span></div><div class="t-apps-grid">${BRANDS.map((b, i) => `<div class="t-app-tile reveal" style="--i:${i}"><div class="t-app-ic"><img src="${esc(b.logo)}" alt="${esc(b.name || '')}" loading="lazy"></div><span>${esc(b.name || '')}</span></div>`).join('')}</div></div></section>` : '';
 app.get('/', wrap(async (req, res) => {
   const [s, u] = await Promise.all([getSet(), me(req)]);
+  const gid = (s.googleClientId || GID || '').trim();
   const banner = s.banner ? `<div class="t-announce"><div class="wrap">${esc(s.banner)}</div></div>` : '';
   const statItem = (n, a, b) => `<div class="t-stat reveal"><div class="t-stat-num"><span class="plus">+</span><span ${n > 0 ? `data-count="${n}"` : ''}>${n > 0 ? n : '∞'}</span></div><div class="t-stat-lbl">${a}<span>${b}</span></div></div>`;
   const epCard = (num, title, desc, path, quota, href, cta) => `<article class="t-ep-card reveal"><span class="t-ep-num">.${num}</span><h3>${title}</h3><div class="t-ep-rule"></div><p>${desc}</p><div class="t-ep-code">${path}</div><div class="t-ep-quota">${quota}</div><a class="btn s" href="${href}">${cta}</a></article>`;
@@ -791,14 +792,19 @@ audio_url = f<span class="s">"{BASE_URL}/api/audio?q={query}&amp;key={API_KEY}"<
     ` : `
       <h2>GET YOUR KEY<span>start free today.</span></h2>
       <p>Sign in with your Google account in one click to unlock your free API key (1 account per IP).</p>
-      <div class="t-purple-form">
-        <a class="btn big t-gbtn-link" href="/auth/google/start"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.9-5.5 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.8 9.1-9.3 0-.6-.1-1.1-.2-1.6H12z"/></svg> Continue with Google</a>
-        <a class="btn g big" href="/login">Google Sign-In Page</a>
+      <div class="t-purple-form" style="align-items:center">
+        ${gid ? '<div id="gbtn-home" class="gbtn"></div>' : '<a class="btn big" href="/login">Sign in with Google</a>'}
+        <div class="msg" id="qmsg" role="alert"></div>
       </div>
     `}
   </div>
 </div></section>
-`, { user: u, active: 'home' }));
+`, {
+    user: u,
+    active: 'home',
+    head: (!u && gid) ? '<script src="https://accounts.google.com/gsi/client" async defer></script>' : '',
+    script: (!u && gid) ? `(function initHomeG(){var b=document.getElementById('gbtn-home'),m=document.getElementById('qmsg');if(!b)return;if(!window.google||!google.accounts||!google.accounts.id)return setTimeout(initHomeG,150);google.accounts.id.initialize({client_id:${JSON.stringify(gid)},callback:async function(r){if(m)m.textContent='';try{var res=await fetch('/auth/google',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.credential})});var j=await res.json();if(j.ok)return location='/dashboard';if(m)m.textContent=j.error||j.msg||'Google sign-in failed.';}catch(e){if(m)m.textContent='Network error, try again.';}}});google.accounts.id.renderButton(b,{theme:'filled_black',shape:'pill',size:'large',width:300});})();` : ''
+  }));
 }));
 app.get('/login', wrap(async (req, res) => {
   if (await me(req)) return res.redirect('/dashboard');
@@ -806,13 +812,13 @@ app.get('/login', wrap(async (req, res) => {
   const gIcon = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#4285F4" d="M21.6 12.2c0-.7-.1-1.4-.2-2H12v3.8h5.4c-.2 1.2-.9 2.3-2 3v2.5h3.2c1.9-1.7 3-4.3 3-7.3z"/><path fill="#34A853" d="M12 22c2.7 0 5-.9 6.6-2.4l-3.2-2.5c-.9.6-2 .9-3.4.9-2.6 0-4.9-1.8-5.7-4.2H3v2.6C4.6 19.7 8 22 12 22z"/><path fill="#FBBC05" d="M6.3 13.8c-.2-.6-.3-1.2-.3-1.8s.1-1.2.3-1.8V7.6H3C2.4 8.9 2 10.4 2 12s.4 3.1 1 4.4l3.3-2.6z"/><path fill="#EA4335" d="M12 5.9c1.5 0 2.8.5 3.9 1.5l2.9-2.9C17 2.9 14.7 2 12 2 8 2 4.6 4.3 3 7.6l3.3 2.6C7.1 7.7 9.4 5.9 12 5.9z"/></svg>`;
   res.send(page('Sign in · Nazriya API', `<div class="lock"><div class="glass card"><h2 id="ttl">Sign in with Google</h2><p class="mu">Only Google Sign-In is enabled · 1 account per IP address.</p>
 <div class="msg" id="msg" role="alert"></div>
-${G ? `<a class="btn big w t-gbtn-link mt" href="/auth/google/start">${gIcon}<span>Continue with Google</span></a><div id="gbtn" class="gbtn mt"></div>` : `<button class="btn big w t-gbtn-mock mt" id="gbtn-setup" type="button">${gIcon}<span>Continue with Google</span></button>`}
+${G ? `<div id="gbtn" class="gbtn mt" style="display:flex;justify-content:center"></div>` : `<button class="btn big w t-gbtn-mock mt" id="gbtn-setup" type="button">${gIcon}<span>Continue with Google</span></button>`}
 </div></div>`,
     {
       head: G ? '<script src="https://accounts.google.com/gsi/client" async defer></script>' : '', script: `const $=i=>document.getElementById(i);
 const qp=new URLSearchParams(location.search).get('err');if(qp)$('msg').textContent=qp;
 async function post(u,b){$('msg').textContent='';try{const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});const j=await r.json();if(j.ok)return location='/dashboard';$('msg').textContent=j.error||j.msg||'Google sign-in failed.';}catch{$('msg').textContent='Network error, try again.';}}
-${G ? `window.onload=()=>{if(window.google){google.accounts.id.initialize({client_id:${JSON.stringify(gid)},callback:r=>post('/auth/google',{credential:r.credential})});google.accounts.id.renderButton($('gbtn'),{theme:'filled_black',shape:'pill',size:'large',width:320})}}` : `$('gbtn-setup').onclick=()=>{$('msg').textContent='Google Sign-In requires Google Client ID in ${AP} > Settings.'};`}`
+${G ? `(function initG(){if(!window.google||!google.accounts||!google.accounts.id)return setTimeout(initG,120);google.accounts.id.initialize({client_id:${JSON.stringify(gid)},callback:r=>post('/auth/google',{credential:r.credential})});google.accounts.id.renderButton($('gbtn'),{theme:'filled_black',shape:'pill',size:'large',width:320});})();` : `$('gbtn-setup').onclick=()=>{$('msg').textContent='Google Sign-In requires Google Client ID in ${AP} > Settings.'};`}`
     }));
 }));
 app.get('/dashboard', wrap(async (req, res) => {
