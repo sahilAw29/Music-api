@@ -9,8 +9,8 @@ const EP = {
   suggest:  { path: '/suggest',    bucket: 'search', params: ['q', 'hl'], need: 'q' },    // search suggestions
   artist:   { path: '/artist',     bucket: 'search', params: ['name'],    need: 'name' }, // artist info + songs
   trending: { path: '/trending',   bucket: 'search', params: ['n'],       need: null },   // trending songs, n optional
-  terabox:  { path: '/terabox',    bucket: 'search', params: ['url', 'terabox', 'index', 'stream', 'info', 'json', 'zip'], need: null, custom: true }, // Terabox downloader
-  ig:       { path: '/ig',         bucket: 'search', params: ['url'],     need: 'url', custom: true }  // Instagram downloader
+  terabox:  { path: '/terabox',    bucket: 'terabox', params: ['url', 'terabox', 'index', 'stream', 'info', 'json', 'zip'], need: null, custom: true }, // Terabox downloader
+  ig:       { path: '/ig',         bucket: 'ig',      params: ['url', 'stream', 'index'], need: 'url', custom: true }  // Instagram downloader
 };
 
 const CACHE_TTL = 60 * 60 * 1000;
@@ -414,8 +414,22 @@ async function handleTerabox(o, s, cacheKey, res, req) {
   return up.status;
 }
 
-const IG_RE = /^https?:\/\/(?:www\.|m\.)?instagram\.com\/(?:(p|reel|reels|tv)\/([A-Za-z0-9_-]+)|stories\/([^/?#]+)\/(\d+))/i;
+const IG_RE = /^https?:\/\/(?:www\.|m\.)?(?:instagram\.com|instagr\.am)\/(?:(?:[\w.]+\/)?(p|reel|reels|tv)\/([A-Za-z0-9_-]+)|stories\/([^/?#]+)\/(\d+)|share\/(?:p|reel)\/([A-Za-z0-9_-]+)|share\/([A-Za-z0-9_-]+))/i;
+const IG_IOS_UA = 'Instagram 275.0.0.27.98 (iPhone14,5; iOS 16_3; en_US; en; scale=3.00; 1170x2532; 458229237)';
+const IG_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 const unescHtml = s => String(s || '').replace(/\\u0026/g, '&').replace(/\\\//g, '/').replace(/&amp;/g, '&');
+const cleanIgUrl = raw => String(raw || '').trim().replace(/[?&](?:xtok|igsh|rpxt|cplk|mdxt|utm_[^&=]+)=[^&]*/gi, '').replace(/\?+$/, '');
+function igShortcodeToId(sc) {
+  try {
+    let n = 0n;
+    for (const ch of String(sc || '')) {
+      const idx = IG_ALPHABET.indexOf(ch);
+      if (idx < 0) return null;
+      n = n * 64n + BigInt(idx);
+    }
+    return n > 0n ? n.toString() : null;
+  } catch { return null; }
+}
 
 async function extractIg(rawUrl, s) {
   if (s?.igUpstream) {
@@ -424,17 +438,20 @@ async function extractIg(rawUrl, s) {
       if (r.ok) { const j = await r.json(); if (j && (j.download_url || j.media?.length || j.url)) return { status: 200, body: { success: true, ...j } }; }
     } catch {}
   }
-  const m = IG_RE.exec(rawUrl);
+  let targetUrl = cleanIgUrl(rawUrl);
+  let m = IG_RE.exec(targetUrl);
   if (!m) return { status: 400, body: { success: false, error: 'Invalid Instagram URL. Pass a public post, reel, or IGTV link.' } };
-  const shortcode = m[2] || m[4];
+  if (/\/share\/|instagr\.am/i.test(targetUrl)) {
+    try {
+      const red = await fetchWithTimeout(targetUrl, { headers: { 'User-Agent': UA }, redirect: 'follow' }, 10000);
+      if (red?.url && /instagram\.com/i.test(red.url)) {
+        targetUrl = cleanIgUrl(red.url);
+        m = IG_RE.exec(targetUrl) || m;
+      }
+    } catch {}
+  }
+  const shortcode = m[2] || m[4] || m[5] || m[6];
   if (!m[2]) return { status: 400, body: { success: false, error: 'Public posts, reels, and IGTV links are supported (stories require login).' } };
-
-  // Strategy 1: Instagram embed/captioned endpoint
-  const embedUrl = `https://www.instagram.com/p/${encodeURIComponent(shortcode)}/embed/captioned/`;
-  const embRes = await fetchWithTimeout(embedUrl, {
-    headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Accept: 'text/html,application/xhtml+xml' }
-  }, 15000).catch(() => null);
-  const embHtml = embRes ? await embRes.text().catch(() => '') : '';
 
   const media = [];
   const seen = new Set();
@@ -444,41 +461,85 @@ async function extractIg(rawUrl, s) {
     seen.add(clean);
     media.push({ type, url: clean, thumbnail: thumb ? unescHtml(thumb) : null });
   };
+  let author = null, caption = null, title = null;
 
-  // Parse gql_data / contextJSON if present in embed HTML
-  const gqlMatch = /"gql_data"\s*:\s*(\{.+?\})\s*,\s*"has_next_page"|"shortcode_media"\s*:\s*(\{.+?\})\s*,\s*"extensions"/s.exec(embHtml);
-  if (gqlMatch) {
-    try {
-      const raw = gqlMatch[1] || ('{"shortcode_media":' + gqlMatch[2] + '}');
-      const parsed = JSON.parse(raw);
-      const sm = parsed.shortcode_media || parsed;
-      const sidecar = sm.edge_sidecar_to_children?.edges;
-      if (Array.isArray(sidecar) && sidecar.length) {
-        for (const e of sidecar) {
-          const n = e.node;
-          if (n?.video_url) pushMedia('video', n.video_url, n.display_url);
-          else if (n?.display_url) pushMedia('image', n.display_url, n.display_url);
+  // Strategy 1: Instagram Mobile/iOS public media info API (matching ig_post.py iOS app_id strategy)
+  const mediaId = igShortcodeToId(shortcode);
+  if (mediaId) {
+    for (const host of ['https://i.instagram.com', 'https://www.instagram.com']) {
+      try {
+        const ir = await fetchWithTimeout(`${host}/api/v1/media/${mediaId}/info/`, {
+          headers: { 'User-Agent': IG_IOS_UA, 'X-IG-App-ID': '936619743392459', Accept: 'application/json' }
+        }, 10000);
+        if (ir.ok) {
+          const ij = await ir.json().catch(() => null);
+          const item = ij?.items?.[0];
+          if (item) {
+            author = item.user?.username || author;
+            caption = item.caption?.text || caption;
+            const pickImg = v => (v?.image_versions2?.candidates || []).sort((a, b) => (b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0))[0]?.url;
+            const pickVid = v => (v?.video_versions || []).sort((a, b) => (b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0))[0]?.url;
+            if (Array.isArray(item.carousel_media) && item.carousel_media.length) {
+              for (const cm of item.carousel_media) {
+                const vu = pickVid(cm), iu = pickImg(cm);
+                if (vu) pushMedia('video', vu, iu);
+                else if (iu) pushMedia('image', iu, iu);
+              }
+            } else {
+              const vu = pickVid(item), iu = pickImg(item);
+              if (vu) pushMedia('video', vu, iu);
+              else if (iu) pushMedia('image', iu, iu);
+            }
+            if (media.length) break;
+          }
         }
-      } else if (sm?.video_url) {
-        pushMedia('video', sm.video_url, sm.display_url);
-      } else if (sm?.display_url) {
-        pushMedia('image', sm.display_url, sm.display_url);
-      }
-    } catch {}
-  }
-
-  // Regex fallback on embed HTML
-  if (!media.length && embHtml) {
-    for (const vm of embHtml.matchAll(/"video_url"\s*:\s*"([^"]+)"/g)) pushMedia('video', vm[1]);
-    if (!media.length) {
-      const vidTag = /<video[^>]+src="([^"]+)"/i.exec(embHtml);
-      if (vidTag) pushMedia('video', vidTag[1]);
+      } catch {}
     }
-    const imgTag = /class="EmbeddedMediaImage"[^>]+src="([^"]+)"/i.exec(embHtml) || /"display_url"\s*:\s*"([^"]+)"/.exec(embHtml);
-    if (!media.length && imgTag) pushMedia('image', imgTag[1]);
   }
 
-  // Strategy 2: GraphQL query fallback using CSRF cookie from post page
+  // Strategy 2: Instagram embed/captioned endpoint (cookie-less fallback from ig_post.py)
+  let embHtml = '';
+  if (!media.length) {
+    const embedUrl = `https://www.instagram.com/p/${encodeURIComponent(shortcode)}/embed/captioned/`;
+    const embRes = await fetchWithTimeout(embedUrl, {
+      headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Accept: 'text/html,application/xhtml+xml' }
+    }, 15000).catch(() => null);
+    embHtml = embRes ? await embRes.text().catch(() => '') : '';
+
+    const gqlMatch = /"gql_data"\s*:\s*(\{.+?\})\s*,\s*"has_next_page"|"shortcode_media"\s*:\s*(\{.+?\})\s*,\s*"extensions"/s.exec(embHtml);
+    if (gqlMatch) {
+      try {
+        const raw = gqlMatch[1] || ('{"shortcode_media":' + gqlMatch[2] + '}');
+        const parsed = JSON.parse(raw);
+        const sm = parsed.shortcode_media || parsed;
+        author = sm.owner?.username || author;
+        caption = sm.edge_media_to_caption?.edges?.[0]?.node?.text || caption;
+        const sidecar = sm.edge_sidecar_to_children?.edges;
+        if (Array.isArray(sidecar) && sidecar.length) {
+          for (const e of sidecar) {
+            const n = e.node;
+            if (n?.video_url) pushMedia('video', n.video_url, n.display_url);
+            else if (n?.display_url) pushMedia('image', n.display_url, n.display_url);
+          }
+        } else if (sm?.video_url) {
+          pushMedia('video', sm.video_url, sm.display_url);
+        } else if (sm?.display_url) {
+          pushMedia('image', sm.display_url, sm.display_url);
+        }
+      } catch {}
+    }
+    if (!media.length && embHtml) {
+      for (const vm of embHtml.matchAll(/"video_url"\s*:\s*"([^"]+)"/g)) pushMedia('video', vm[1]);
+      if (!media.length) {
+        const vidTag = /<video[^>]+src="([^"]+)"/i.exec(embHtml);
+        if (vidTag) pushMedia('video', vidTag[1]);
+      }
+      const imgTag = /class="EmbeddedMediaImage"[^>]+src="([^"]+)"/i.exec(embHtml) || /"display_url"\s*:\s*"([^"]+)"/.exec(embHtml);
+      if (!media.length && imgTag) pushMedia('image', imgTag[1]);
+    }
+  }
+
+  // Strategy 3: GraphQL query fallback using CSRF cookie from post page
   if (!media.length) {
     try {
       const pg = await fetchWithTimeout(`https://www.instagram.com/p/${encodeURIComponent(shortcode)}/`, { headers: { 'User-Agent': UA } }, 12000);
@@ -496,6 +557,8 @@ async function extractIg(rawUrl, s) {
       const gj = await gr.json().catch(() => null);
       const sm = gj?.data?.xdt_shortcode_media;
       if (sm) {
+        author = sm.owner?.username || author;
+        caption = sm.edge_media_to_caption?.edges?.[0]?.node?.text || caption;
         const sidecar = sm.edge_sidecar_to_children?.edges;
         if (Array.isArray(sidecar) && sidecar.length) {
           for (const e of sidecar) {
@@ -509,24 +572,78 @@ async function extractIg(rawUrl, s) {
     } catch {}
   }
 
+  // Strategy 4: Optional yt-dlp --extractor-args instagram:app_id=ios (ported from COMMANDS/ig_post.py)
+  if (!media.length) {
+    try {
+      const { execFile } = require('child_process');
+      const info = await new Promise(ok => {
+        execFile('yt-dlp', ['-J', '--no-warnings', '--skip-download', '--extractor-args', 'instagram:app_id=ios', `https://www.instagram.com/p/${shortcode}/`], { timeout: 22000 }, (e, out) => {
+          if (e || !out) return ok(null);
+          try { ok(JSON.parse(out)); } catch { ok(null); }
+        });
+      });
+      if (info) {
+        const entries = Array.isArray(info.entries) && info.entries.length ? info.entries : [info];
+        author = info.uploader_id || info.uploader || info.channel || author;
+        title = info.title || title;
+        caption = info.description || caption;
+        for (const e of entries) {
+          if (!e) continue;
+          const fmts = (e.formats || []).filter(f => f?.url);
+          const both = fmts.filter(f => f.vcodec && f.vcodec !== 'none' && f.acodec && f.acodec !== 'none');
+          const thumbs = (e.thumbnails || []).filter(t => t?.url);
+          const bestThumb = thumbs.sort((a, b) => ((b.width || 0) * (b.height || 0)) - ((a.width || 0) * (a.height || 0)))[0]?.url || e.thumbnail || null;
+          if (both.length) {
+            const best = both.sort((a, b) => ((b.height || 0) - (a.height || 0)) || ((b.tbr || 0) - (a.tbr || 0)))[0];
+            pushMedia('video', best.url, bestThumb);
+          } else if (fmts.length) {
+            const best = fmts.sort((a, b) => ((b.height || 0) - (a.height || 0)) || ((b.tbr || 0) - (a.tbr || 0)))[0];
+            pushMedia('video', best.url, bestThumb);
+          } else if (bestThumb) {
+            pushMedia('image', bestThumb, bestThumb);
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // Enrich metadata via Instagram oEmbed (from service_api_info.py)
+  if ((!author || !title) && media.length) {
+    try {
+      const oe = await fetchWithTimeout(`https://www.instagram.com/oembed/?url=${encodeURIComponent(`https://www.instagram.com/p/${shortcode}/`)}`, { headers: { 'User-Agent': UA } }, 5000);
+      if (oe.ok) {
+        const oj = await oe.json().catch(() => null);
+        if (oj) {
+          author = author || oj.author_name || null;
+          title = title || oj.title || null;
+        }
+      }
+    } catch {}
+  }
+
   if (!media.length) {
     return { status: 404, body: { success: false, error: 'Could not extract Instagram media (post may be private, deleted, or rate-limited).' } };
   }
 
-  const author = (/class="UsernameText"[^>]*>([^<]+)</i.exec(embHtml) || /"username"\s*:\s*"([^"]+)"/.exec(embHtml) || [])[1] || null;
-  const caption = (/class="Caption"[^>]*>[\s\S]*?<br\s*\/?>([\s\S]*?)<\/div>/i.exec(embHtml) || [])[1]?.replace(/<[^>]+>/g, '').trim() || null;
+  author = author || (/class="UsernameText"[^>]*>([^<]+)</i.exec(embHtml) || /"username"\s*:\s*"([^"]+)"/.exec(embHtml) || [])[1] || null;
+  caption = caption || (/class="Caption"[^>]*>[\s\S]*?<br\s*\/?>([\s\S]*?)<\/div>/i.exec(embHtml) || [])[1]?.replace(/<[^>]+>/g, '').trim() || null;
+  const idxUrl = `/api/ig?url=${encodeURIComponent(rawUrl)}&stream=1`;
+  const mappedMedia = media.map((m, i) => ({ ...m, index: i, stream: `${idxUrl}&index=${i}` }));
 
   return {
     status: 200,
     body: {
       success: true,
-      type: media[0].type,
+      count: mappedMedia.length,
+      type: mappedMedia[0].type,
       shortcode,
       author,
+      title: title || (caption ? caption.slice(0, 80) : null),
       caption,
-      thumbnail: media[0].thumbnail || (media[0].type === 'image' ? media[0].url : null),
-      download_url: media[0].url,
-      media
+      thumbnail: mappedMedia[0].thumbnail || (mappedMedia[0].type === 'image' ? mappedMedia[0].url : null),
+      download_url: mappedMedia[0].url,
+      stream_url: `${idxUrl}&index=0`,
+      media: mappedMedia
     }
   };
 }
@@ -534,6 +651,23 @@ async function extractIg(rawUrl, s) {
 async function handleCustom(ep, o, s, cacheKey, res, req) {
   if (ep === 'terabox') return handleTerabox(o, s, cacheKey, res, req);
   const out = await extractIg(o.url, s);
+  if (out.status === 200 && (o.stream === '1' || o.stream === 'true') && out.body.media?.length) {
+    const idx = Math.min(out.body.media.length - 1, Math.max(0, parseInt(o.index || '0', 10) || 0));
+    const chosen = out.body.media[idx];
+    const hdrs = { 'User-Agent': UA, Referer: 'https://www.instagram.com/' };
+    const range = req?.get?.('range');
+    if (range) hdrs.Range = range;
+    const up = await fetchWithTimeout(chosen.url, { headers: hdrs }, 120000);
+    const ext = chosen.type === 'video' ? 'mp4' : 'jpg';
+    const ct = up.headers.get('content-type') || (chosen.type === 'video' ? 'video/mp4' : 'image/jpeg');
+    const outH = { 'Content-Type': ct, 'Content-Disposition': `inline; filename="ig_${out.body.shortcode || 'media'}_${idx}.${ext}"`, 'Accept-Ranges': 'bytes', 'X-Cache': 'MISS' };
+    const cl = up.headers.get('content-length'), cr = up.headers.get('content-range');
+    if (cl) outH['Content-Length'] = cl;
+    if (cr && up.status === 206) outH['Content-Range'] = cr;
+    res.writeHead(up.status, outH);
+    Readable.fromWeb(up.body).on('error', () => res.destroy()).pipe(res);
+    return up.status;
+  }
   const buf = Buffer.from(JSON.stringify(out.body));
   if (out.status === 200) putJson(cacheKey, { buf, type: 'application/json; charset=utf-8', exp: Date.now() + JSON_TTL });
   res.set('X-Cache', 'MISS');

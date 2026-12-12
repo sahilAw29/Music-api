@@ -29,7 +29,7 @@ module.exports = {
   DEFAULTS: {
     upstream: 'https://anniemusicapi.teamgod.online',
     defaultRpm: 30, freeDays: 30,
-    freeAudio: 500, freeVideo: 25, freeSearch: 500,
+    freeAudio: 500, freeVideo: 25, freeSearch: 500, freeTerabox: 500, freeIg: 500,
     maintenance: false, off: []
   }
 };

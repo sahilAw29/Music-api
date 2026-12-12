@@ -35,7 +35,7 @@ const keySchema = new S({
   key: { type: String, unique: true }, user: { type: S.Types.ObjectId, index: true }, email: { type: String, index: true }, name: { type: String, default: 'My API key' },
   note: String, allowedEps: [String], allowedIps: [String],
   plan: { type: String, default: 'free', index: true }, createdBy: { type: String, default: 'user' }, custom: { type: Boolean, default: false },
-  limits: { audio: Number, video: Number, search: Number }, used: { audio: { type: Number, default: 0 }, video: { type: Number, default: 0 }, search: { type: Number, default: 0 } },
+  limits: { audio: Number, video: Number, search: Number, terabox: Number, ig: Number }, used: { audio: { type: Number, default: 0 }, video: { type: Number, default: 0 }, search: { type: Number, default: 0 }, terabox: { type: Number, default: 0 }, ig: { type: Number, default: 0 } },
   rpm: Number, expiresAt: Date, active: { type: Boolean, default: true }, createdAt: { type: Date, default: Date.now }
 });
 keySchema.index({ createdAt: -1 });
@@ -47,7 +47,7 @@ logSchema.index({ t: -1 });
 logSchema.index({ ep: 1, t: -1 });
 logSchema.index({ status: 1, t: -1 });
 const Log = mongoose.model('Log', logSchema);
-const Setting = mongoose.model('Setting', new S({ _id: String, upstream: String, upstream2: String, teraboxUpstream: String, igUpstream: String, useBackup: Boolean, defaultRpm: Number, freeDays: Number, freeAudio: Number, freeVideo: Number, freeSearch: Number, maintenance: Boolean, freeOff: Boolean, off: [String], banner: String, blockedIps: [String], googleClientId: String, googleClientSecret: String, smtpHost: String, smtpPort: Number, smtpUser: String, smtpPass: String, smtpFrom: String, requireEmailOtp: Boolean }));
+const Setting = mongoose.model('Setting', new S({ _id: String, upstream: String, upstream2: String, teraboxUpstream: String, igUpstream: String, useBackup: Boolean, defaultRpm: Number, freeDays: Number, freeAudio: Number, freeVideo: Number, freeSearch: Number, freeTerabox: Number, freeIg: Number, maintenance: Boolean, freeOff: Boolean, off: [String], banner: String, blockedIps: [String], googleClientId: String, googleClientSecret: String, smtpHost: String, smtpPort: Number, smtpUser: String, smtpPass: String, smtpFrom: String, requireEmailOtp: Boolean }));
 
 /* ── HELPERS ── */
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -149,7 +149,7 @@ app.get('/api/:ep', async (req, res) => {
       if (free) return true;
       const limVal = kd.limits?.[B] ?? 0, curUsed = kd.used?.[B] || 0;
       if (limVal <= 0 || curUsed + 5 < limVal) {
-        if (!kd.used) kd.used = { audio: 0, video: 0, search: 0 };
+        if (!kd.used) kd.used = { audio: 0, video: 0, search: 0, terabox: 0, ig: 0 };
         kd.used[B] = curUsed + 1;
         Key.updateOne({ _id: kd._id }, { $inc: { [f]: 1 } }).catch(() => { });
         return true;
@@ -313,7 +313,7 @@ app.post('/keys/create', async (req, res) => {
   const u = await me(req); if (!u) return res.status(401).json({ error: 'Log in first.' });
   const s = await getSet(); if (s.freeOff) return res.status(403).json({ status: 'API_DISABLED', error: FREE_OFF() });
   if (await Key.exists({ $or: [{ user: u._id }, { email: u.email }], plan: 'free' })) return res.status(409).json({ error: 'You already have a free key.' });
-  await Key.create({ key: newKey(), name: String(req.body.name || '').trim().slice(0, 40) || 'My API key', user: u._id, email: u.email, plan: 'free', limits: { audio: s.freeAudio, video: s.freeVideo, search: s.freeSearch }, rpm: s.defaultRpm, expiresAt: new Date(Date.now() + s.freeDays * 864e5) });
+  await Key.create({ key: newKey(), name: String(req.body.name || '').trim().slice(0, 40) || 'My API key', user: u._id, email: u.email, plan: 'free', limits: { audio: s.freeAudio, video: s.freeVideo, search: s.freeSearch, terabox: s.freeTerabox ?? 500, ig: s.freeIg ?? 500 }, rpm: s.defaultRpm, expiresAt: new Date(Date.now() + s.freeDays * 864e5) });
   res.json({ ok: true });
 });
 app.post('/keys/:id/rename', async (req, res) => {
@@ -346,7 +346,7 @@ const ADMIN_PANEL = () => page('Admin · Nazriya API', `<div class="wrap admin">
 <div id="nk-box" hidden><div class="row nk-top"><span class="pill" id="nk-mode"></span><div class="row wrapr"><span class="mu small">Presets:</span><button class="btn g s" type="button" data-preset="free">Free</button><button class="btn g s" type="button" data-preset="starter">Starter 1K</button><button class="btn g s" type="button" data-preset="pro">Pro 10K</button><button class="btn g s" type="button" data-preset="vip">VIP ∞</button></div><span class="mu small">Limit 0 = unlimited · Days empty = never expires</span></div>
 <div class="fgrid">${inp('nk-name', 'Key name', 'text')}${inp('nk-email', 'User email (optional)', 'email', 'user@mail.com')}${inp('nk-note', 'Buyer / Client note (optional)', 'text', '@telegram · Paid plan')}
 <div class="f span2"><label for="nk-custom">Custom key (optional)</label><div class="row"><input id="nk-custom" type="text" placeholder="e.g. nazriya_vip_2026 — empty = random" autocomplete="off" spellcheck="false"><button class="btn g s" id="nk-rand" type="button">Random</button></div></div>
-${inp('nk-a', 'Audio limit')}${inp('nk-v', 'Video limit')}${inp('nk-s', 'Search limit')}${inp('nk-rpm', 'Requests / min')}${inp('nk-d', 'Valid days')}<div class="f" id="nk-planw"><label for="nk-plan">Plan</label><select id="nk-plan"><option>paid</option><option>free</option></select></div>
+${inp('nk-a', 'Audio / FLAC limit')}${inp('nk-v', 'Video limit')}${inp('nk-s', 'Search / YT limit')}${inp('nk-tb', 'Terabox limit')}${inp('nk-ig', 'Instagram limit')}${inp('nk-rpm', 'Requests / min')}${inp('nk-d', 'Valid days')}<div class="f" id="nk-planw"><label for="nk-plan">Plan</label><select id="nk-plan"><option>paid</option><option>free</option></select></div>
 ${inp('nk-eps', 'Allowed endpoints (empty = all)', 'text', 'search,audio,video,flac')}${inp('nk-ips', 'Allowed IPs (empty = any)', 'text', '1.2.3.4, 5.6.7.8')}</div>
 <div class="row"><button class="btn" id="nk">Create key</button><button class="btn g" id="nk-x">Cancel</button><span class="msg" id="nk-msg"></span></div>
 <div class="made" id="nk-out" hidden><span class="mu small">New key created, copy it now:</span><div class="keybox"><code id="nk-key"></code><button class="btn s" id="nk-cp">Copy</button></div></div></div></div>
@@ -356,7 +356,7 @@ ${inp('nk-eps', 'Allowed endpoints (empty = all)', 'text', 'search,audio,video,f
 <section class="tab" id="t-users" hidden>
 <div class="glass card"><div class="row wrapr"><h3 class="grow">Users</h3><input id="uq" type="search" placeholder="Filter by name or email"><button class="btn v s" id="nu-open">+ Create user</button></div>
 <div id="nu-box" hidden><div class="fgrid">${inp('nu-name', 'Name', 'text', 'User name')}${inp('nu-email', 'Email', 'email', 'user@mail.com')}${inp('nu-pw', 'Password (6+ chars)', 'password', '••••••')}</div><div class="row"><button class="btn s" id="nu-go">Create user</button><button class="btn g s" id="nu-x">Cancel</button><span class="msg" id="nu-msg"></span></div></div>
-<div class="sc"><table><thead><tr><th>Name</th><th>Email</th><th>Login</th><th>IP</th><th>Keys</th><th>Audio</th><th>Video</th><th>Search</th><th>Joined</th><th></th></tr></thead><tbody id="users"></tbody></table></div></div></section>
+<div class="sc"><table><thead><tr><th>Name</th><th>Email</th><th>Login</th><th>IP</th><th>Keys</th><th>Audio</th><th>Video</th><th>Search</th><th>TB</th><th>IG</th><th>Joined</th><th></th></tr></thead><tbody id="users"></tbody></table></div></div></section>
 
 <section class="tab" id="t-logs" hidden>
 <div class="glass card"><div class="row wrapr"><select id="lg-ep"><option value="">All endpoints</option><option value="search">search</option><option value="audio">audio</option><option value="video">video</option><option value="flac">flac</option><option value="suggest">suggest</option><option value="artist">artist</option><option value="trending">trending</option><option value="terabox">terabox</option><option value="ig">ig</option></select>
@@ -376,7 +376,7 @@ ${inp('nk-eps', 'Allowed endpoints (empty = all)', 'text', 'search,audio,video,f
 <section class="tab" id="t-db" hidden><div class="glass card"><div class="row wrapr"><select id="dbc"></select><input id="dbq" type="search" placeholder="Search email / key / name"><button class="btn g s" id="dbprev">Prev</button><button class="btn g s" id="dbnext">Next</button><span class="mu" id="dbp"></span></div></div>
 <div id="dbl"></div><div class="glass card"><h3>Add document</h3><textarea id="dbnew" spellcheck="false">{}</textarea><button class="btn s" id="dbadd">Insert</button></div></section>
 
-<section class="tab" id="t-settings" hidden><div class="glass card"><div class="row wrapr"><h3 class="grow">Global &amp; Upstream Settings</h3><button class="btn v s" id="st-git" type="button">GitHub Update</button><button class="btn g s" id="st-ping" type="button">Test Upstreams</button></div><div id="st-health" class="row wrapr"></div><div class="fgrid">${inp('st-upstream', 'Primary upstream URL', 'url')}${inp('st-upstream2', 'Backup upstream URL', 'url')}${inp('st-teraboxUpstream', 'Custom Terabox API URL (optional)', 'url')}${inp('st-igUpstream', 'Custom IG API URL (optional)', 'url')}${inp('st-defaultRpm', 'Default requests / min per key')}${inp('st-freeDays', 'Free key valid days')}${inp('st-freeAudio', 'Free audio limit')}${inp('st-freeVideo', 'Free video limit')}${inp('st-freeSearch', 'Free search limit')}${inp('st-banner', 'Site announcement banner (optional)', 'text', 'e.g. New Terabox & IG downloader APIs live!')}${inp('st-googleClientId', 'Google OAuth Client ID (for Google Sign-In)', 'text', '123456-abc.apps.googleusercontent.com')}${inp('st-googleClientSecret', 'Google OAuth Client Secret (optional override)', 'password', 'GOCSPX-...')}
+<section class="tab" id="t-settings" hidden><div class="glass card"><div class="row wrapr"><h3 class="grow">Global &amp; Upstream Settings</h3><button class="btn v s" id="st-git" type="button">GitHub Update</button><button class="btn g s" id="st-ping" type="button">Test Upstreams</button></div><div id="st-health" class="row wrapr"></div><div class="fgrid">${inp('st-upstream', 'Primary upstream URL', 'url')}${inp('st-upstream2', 'Backup upstream URL', 'url')}${inp('st-teraboxUpstream', 'Custom Terabox API URL (optional)', 'url')}${inp('st-igUpstream', 'Custom IG API URL (optional)', 'url')}${inp('st-defaultRpm', 'Default requests / min per key')}${inp('st-freeDays', 'Free key valid days')}${inp('st-freeAudio', 'Free Audio / FLAC limit')}${inp('st-freeVideo', 'Free Video limit')}${inp('st-freeSearch', 'Free Search / YT limit')}${inp('st-freeTerabox', 'Free Terabox limit')}${inp('st-freeIg', 'Free Instagram limit')}${inp('st-banner', 'Site announcement banner (optional)', 'text', 'e.g. New Terabox & IG downloader APIs live!')}${inp('st-googleClientId', 'Google OAuth Client ID (for Google Sign-In)', 'text', '123456-abc.apps.googleusercontent.com')}${inp('st-googleClientSecret', 'Google OAuth Client Secret (optional override)', 'password', 'GOCSPX-...')}
 <div class="f span2"><label for="st-blockedIps">Blocked IPs (comma or newline separated)</label><textarea id="st-blockedIps" style="min-height:76px" placeholder="e.g. 185.19.1.5, 45.22.10.1"></textarea></div></div>
 <div class="row wrapr tgs">${tog('st-on-audio', 'Audio on')}${tog('st-on-video', 'Video on')}${tog('st-on-search', 'Search on')}${tog('st-on-flac', 'FLAC on')}${tog('st-on-suggest', 'Suggest on')}${tog('st-on-artist', 'Artist on')}${tog('st-on-trending', 'Trending on')}${tog('st-on-terabox', 'Terabox on')}${tog('st-on-ig', 'IG on')}${tog('st-maintenance', 'Maintenance mode (blocks all)')}</div>
 <div class="row"><button class="btn" id="sv">Save settings</button></div>
@@ -460,8 +460,8 @@ A.post('/users/:id/toggle-keys', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 A.get('/users', wrap(async (req, res) => {
-  const [us, ks] = await Promise.all([User.find().sort({ createdAt: -1 }).limit(500).select('-hash').lean(), Key.aggregate([{ $group: { _id: '$email', n: { $sum: 1 }, a: { $sum: '$used.audio' }, v: { $sum: '$used.video' }, s: { $sum: '$used.search' } } }])]);
-  const c = {}; ks.forEach(k => c[k._id] = k); res.json(us.map(u => ({ ...u, keys: c[u.email]?.n || 0, a: c[u.email]?.a || 0, v: c[u.email]?.v || 0, s: c[u.email]?.s || 0 })));
+  const [us, ks] = await Promise.all([User.find().sort({ createdAt: -1 }).limit(500).select('-hash').lean(), Key.aggregate([{ $group: { _id: '$email', n: { $sum: 1 }, a: { $sum: '$used.audio' }, v: { $sum: '$used.video' }, s: { $sum: '$used.search' }, tb: { $sum: '$used.terabox' }, ig: { $sum: '$used.ig' } } }])]);
+  const c = {}; ks.forEach(k => c[k._id] = k); res.json(us.map(u => ({ ...u, keys: c[u.email]?.n || 0, a: c[u.email]?.a || 0, v: c[u.email]?.v || 0, s: c[u.email]?.s || 0, tb: c[u.email]?.tb || 0, ig: c[u.email]?.ig || 0 })));
 }));
 A.delete('/users/:id', wrap(async (req, res) => { const u = await User.findByIdAndDelete(req.params.id); if (u) await Key.deleteMany({ email: u.email }); res.json({ ok: true }); }));
 A.get('/keys', wrap(async (req, res) => {
@@ -473,7 +473,7 @@ A.get('/keys', wrap(async (req, res) => {
 A.post('/keys/bulk', wrap(async (req, res) => {
   const t = req.body.type, act = req.body.action, f = {};
   if (t === 'free') f.plan = 'free'; else if (t === 'admin') { f.createdBy = 'admin'; f.plan = { $ne: 'free' }; } else if (t === 'expired') f.$or = [{ active: false }, { expiresAt: { $lt: new Date() } }];
-  if (act === 'reset') await Key.updateMany(f, { $set: { used: { audio: 0, video: 0, search: 0 } } });
+  if (act === 'reset') await Key.updateMany(f, { $set: { used: { audio: 0, video: 0, search: 0, terabox: 0, ig: 0 } } });
   else if (act === 'extend') { const ks = await Key.find(f).lean(); for (const k of ks) { const b = k.expiresAt && k.expiresAt > new Date() ? new Date(k.expiresAt) : new Date(); b.setDate(b.getDate() + 30); await Key.updateOne({ _id: k._id }, { $set: { expiresAt: b } }); } }
   else return res.status(400).json({ error: 'Unknown bulk action' });
   res.json({ ok: true });
@@ -489,18 +489,18 @@ A.post('/keys', wrap(async (req, res) => {
       allowedEps: cleanList(b.allowedEps, true), allowedIps: cleanList(b.allowedIps, false),
       email, user: (await User.findOne({ email }).select('_id').lean())?._id,
       plan: free ? 'free' : (b.plan === 'free' ? 'free' : 'paid'), createdBy: 'admin', rpm: num(b.rpm) > 0 ? num(b.rpm) : s.defaultRpm, expiresAt: days > 0 ? new Date(Date.now() + days * 864e5) : undefined,
-      limits: { audio: lim(b.audio, free ? s.freeAudio : 0), video: lim(b.video, free ? s.freeVideo : 0), search: lim(b.search, free ? s.freeSearch : 0) }
+      limits: { audio: lim(b.audio, free ? s.freeAudio : 0), video: lim(b.video, free ? s.freeVideo : 0), search: lim(b.search, free ? s.freeSearch : 0), terabox: lim(b.terabox, free ? (s.freeTerabox ?? 500) : 0), ig: lim(b.ig, free ? (s.freeIg ?? 500) : 0) }
     }));
   } catch (e) { if (isDup(e)) return res.status(409).json({ error: 'This key already exists. Pick another one.' }); throw e; }
 }));
 A.patch('/keys/:id', wrap(async (req, res) => {
-  const b = req.body, s = await getSet(), set = { limits: { audio: num(b.audio), video: num(b.video), search: num(b.search) }, rpm: num(b.rpm) > 0 ? num(b.rpm) : s.defaultRpm, active: !!b.active, plan: b.plan === 'free' ? 'free' : 'paid' }, upd = { $set: set };
+  const b = req.body, s = await getSet(), set = { limits: { audio: num(b.audio), video: num(b.video), search: num(b.search), terabox: num(b.terabox), ig: num(b.ig) }, rpm: num(b.rpm) > 0 ? num(b.rpm) : s.defaultRpm, active: !!b.active, plan: b.plan === 'free' ? 'free' : 'paid' }, upd = { $set: set };
   if (b.name != null) set.name = String(b.name).trim().slice(0, 40) || 'API key';
   if (b.note != null) set.note = String(b.note).trim().slice(0, 120);
   if (b.allowedEps != null) set.allowedEps = cleanList(b.allowedEps, true);
   if (b.allowedIps != null) set.allowedIps = cleanList(b.allowedIps, false);
   if (b.expiresAt) set.expiresAt = new Date(b.expiresAt + 'T23:59:59Z'); else upd.$unset = { expiresAt: 1 };
-  if (b.resetUsage) set.used = { audio: 0, video: 0, search: 0 };
+  if (b.resetUsage) set.used = { audio: 0, video: 0, search: 0, terabox: 0, ig: 0 };
   res.json(await Key.findByIdAndUpdate(req.params.id, upd, { new: true }));
 }));
 A.post('/keys/:id/set', wrap(async (req, res) => { // custom key string, same limits/usage
@@ -510,8 +510,8 @@ A.post('/keys/:id/set', wrap(async (req, res) => { // custom key string, same li
 A.delete('/keys/:id', wrap(async (req, res) => { await Key.findByIdAndDelete(req.params.id); res.json({ ok: true }); }));
 A.post('/keys/:id/regen', wrap(async (req, res) => res.json(await Key.findByIdAndUpdate(req.params.id, { key: newKey(), custom: false }, { new: true }))));
 A.post('/users/:id/password', wrap(async (req, res) => { const p = String(req.body.password || ''); if (p.length < 6) return res.status(400).json({ error: 'Password needs 6+ characters.' }); await User.findByIdAndUpdate(req.params.id, { hash: await bcrypt.hash(p, 10) }); res.json({ ok: true }); }));
-A.post('/users/:id/reset-usage', wrap(async (req, res) => { const u = await User.findById(req.params.id); if (u) await Key.updateMany({ email: u.email }, { $set: { used: { audio: 0, video: 0, search: 0 } } }); res.json({ ok: true }); }));
-A.post('/reset-all-usage', wrap(async (req, res) => { await Key.updateMany({}, { $set: { used: { audio: 0, video: 0, search: 0 } } }); res.json({ ok: true }); }));
+A.post('/users/:id/reset-usage', wrap(async (req, res) => { const u = await User.findById(req.params.id); if (u) await Key.updateMany({ email: u.email }, { $set: { used: { audio: 0, video: 0, search: 0, terabox: 0, ig: 0 } } }); res.json({ ok: true }); }));
+A.post('/reset-all-usage', wrap(async (req, res) => { await Key.updateMany({}, { $set: { used: { audio: 0, video: 0, search: 0, terabox: 0, ig: 0 } } }); res.json({ ok: true }); }));
 A.delete('/logs', wrap(async (req, res) => { flush(); await Log.deleteMany({}); res.json({ ok: true }); }));
 A.post('/switch', wrap(async (req, res) => { // one-click global switches
   const s = await getSet(), w = req.body.what;
@@ -575,7 +575,7 @@ A.post('/github/update', wrap(async (req, res) => {
 }));
 A.post('/settings', wrap(async (req, res) => {
   const b = req.body, n = (v, d) => num(v) > 0 ? num(v) : d;
-  await Setting.findByIdAndUpdate('main', { upstream: String(b.upstream || DEFAULTS.upstream).trim().replace(/\/+$/, ''), upstream2: String(b.upstream2 || '').trim().replace(/\/+$/, ''), teraboxUpstream: String(b.teraboxUpstream || '').trim().replace(/\/+$/, ''), igUpstream: String(b.igUpstream || '').trim().replace(/\/+$/, ''), defaultRpm: n(b.defaultRpm, DEFAULTS.defaultRpm), freeDays: n(b.freeDays, DEFAULTS.freeDays), freeAudio: num(b.freeAudio), freeVideo: num(b.freeVideo), freeSearch: num(b.freeSearch), maintenance: !!b.maintenance, off: Array.isArray(b.off) ? b.off.filter(x => Object.hasOwn(EP, x)) : [], banner: String(b.banner || '').trim().slice(0, 240), blockedIps: cleanList(b.blockedIps, false), googleClientId: String(b.googleClientId || '').trim(), ...(b.googleClientSecret ? { googleClientSecret: String(b.googleClientSecret).trim() } : {}), smtpHost: String(b.smtpHost || '').trim(), smtpPort: num(b.smtpPort) || 465, smtpUser: String(b.smtpUser || '').trim(), ...(b.smtpPass ? { smtpPass: String(b.smtpPass) } : {}), smtpFrom: String(b.smtpFrom || '').trim(), requireEmailOtp: !!b.requireEmailOtp }, { upsert: true });
+  await Setting.findByIdAndUpdate('main', { upstream: String(b.upstream || DEFAULTS.upstream).trim().replace(/\/+$/, ''), upstream2: String(b.upstream2 || '').trim().replace(/\/+$/, ''), teraboxUpstream: String(b.teraboxUpstream || '').trim().replace(/\/+$/, ''), igUpstream: String(b.igUpstream || '').trim().replace(/\/+$/, ''), defaultRpm: n(b.defaultRpm, DEFAULTS.defaultRpm), freeDays: n(b.freeDays, DEFAULTS.freeDays), freeAudio: num(b.freeAudio), freeVideo: num(b.freeVideo), freeSearch: num(b.freeSearch), freeTerabox: num(b.freeTerabox), freeIg: num(b.freeIg), maintenance: !!b.maintenance, off: Array.isArray(b.off) ? b.off.filter(x => Object.hasOwn(EP, x)) : [], banner: String(b.banner || '').trim().slice(0, 240), blockedIps: cleanList(b.blockedIps, false), googleClientId: String(b.googleClientId || '').trim(), ...(b.googleClientSecret ? { googleClientSecret: String(b.googleClientSecret).trim() } : {}), smtpHost: String(b.smtpHost || '').trim(), smtpPort: num(b.smtpPort) || 465, smtpUser: String(b.smtpUser || '').trim(), ...(b.smtpPass ? { smtpPass: String(b.smtpPass) } : {}), smtpFrom: String(b.smtpFrom || '').trim(), requireEmailOtp: !!b.requireEmailOtp }, { upsert: true });
   cache = null; res.json({ ok: true, settings: settingsView(await getSet()) });
 }));
 
@@ -701,8 +701,8 @@ ${appsShowcase()}
     ${epCard('05', 'Suggest', 'Live autocomplete search suggestions while users type song queries.', '/api/suggest?q=arijit', 'Uses Search quota', '/redocs#suggest', 'View endpoint')}
     ${epCard('06', 'Artist', 'Fetch complete artist profile details and discography tracks in one call.', '/api/artist?name=arijit', 'Uses Search quota', '/redocs#artist', 'View endpoint')}
     ${epCard('07', 'Trending', 'Retrieve currently trending tracks with customizable result count (1–100).', '/api/trending?n=20', 'Uses Search quota', '/redocs#trending', 'View endpoint')}
-    ${epCard('08', 'Terabox', 'Extract fast direct download links, file size, and thumbnails from Terabox URLs.', '/api/terabox?url=…', 'Uses Search quota', '/redocs#terabox', 'View endpoint')}
-    ${epCard('09', 'Instagram', 'Download public Instagram Reels, Posts, Carousels, and IGTV videos cleanly.', '/api/ig?url=…', 'Uses Search quota', '/redocs#ig', 'View endpoint')}
+    ${epCard('08', 'Terabox', 'Extract fast direct download links, file size, and thumbnails from Terabox URLs.', '/api/terabox?url=…', `${(s.freeTerabox ?? 500) > 0 ? (s.freeTerabox ?? 500) : '∞'} free requests`, '/redocs#terabox', 'View endpoint')}
+    ${epCard('09', 'Instagram', 'Download public Instagram Reels, Posts, Carousels, and IGTV videos cleanly.', '/api/ig?url=…', `${(s.freeIg ?? 500) > 0 ? (s.freeIg ?? 500) : '∞'} free requests`, '/redocs#ig', 'View endpoint')}
     ${epCard('10', 'OpenAPI', 'Import the complete OpenAPI 3.0.3 schema directly into Postman or Insomnia.', '/openapi.json', 'Machine-readable spec', '/openapi.json', 'Open JSON')}
   </div>
 </div></section>
@@ -851,7 +851,7 @@ app.get('/dashboard', wrap(async (req, res) => {
 <div class="row tags"><span class="pill ${k.plan === 'free' ? 'ok' : 'v'}">${esc(k.plan)}</span><span class="pill ${k.active && !exp ? 'ok' : 'er'}">${!k.active ? 'disabled' : exp ? 'expired' : 'active'}</span></div>
 <div class="keybox"><code data-full="${esc(k.key)}" data-mask="${esc(mask(k.key))}">${esc(mask(k.key))}</code><button class="btn g s" data-reveal aria-label="Show key">Show</button></div><button class="btn w" data-copy="${esc(k.key)}">Copy API key</button>
 <p class="mu small">${left == null ? 'Never expires' : exp ? 'Expired ' + k.expiresAt.toISOString().slice(0, 10) : `${left} day${left === 1 ? '' : 's'} left (${k.expiresAt.toISOString().slice(0, 10)})`} · ${k.rpm || 30} requests/min</p>
-${bar('Audio + FLAC', k.used?.audio, k.limits?.audio)}${bar('Video', k.used?.video, k.limits?.video)}${bar('Search + suggest, artist, trending', k.used?.search, k.limits?.search)}</div>`;
+${bar('Audio + FLAC', k.used?.audio, k.limits?.audio)}${bar('Video', k.used?.video, k.limits?.video)}${bar('Search + suggest, artist, trending', k.used?.search, k.limits?.search)}${bar('Terabox Downloader', k.used?.terabox, k.limits?.terabox)}${bar('Instagram Downloader', k.used?.ig, k.limits?.ig)}</div>`;
   }).join('');
   const s = await getSet();
   const notice = s.freeOff ? `<div class="glass card notice"><h3>Free API is turned off</h3><p class="mu">${esc(FREE_OFF())}</p></div>` : '';
@@ -877,7 +877,7 @@ app.get('/docs', wrap(async (req, res) => {
 ${sec('search', 'Finds songs by name and returns the matching results. Use it to show a list to your users.', `GET ${B}/api/search?q=aarzu&amp;key=YOUR_KEY`, `{\n  "success": true,\n  "results": [\n    {\n      "title": "Aarzu",\n      "id": "VIDEO_ID",\n      "duration": "3:45",\n      "thumbnail": "https://...",\n      "url": "https://..."\n    }\n  ]\n}`)}
 ${sec('audio', 'Returns the playable audio for a song. Use it for audio players and music bots. Seeking (HTTP Range) is supported.', `GET ${B}/api/audio?q=aarzu&amp;key=YOUR_KEY`, `{\n  "success": true,\n  "title": "Aarzu",\n  "duration": "3:45",\n  "audio": "https://.../audio-link"\n}`)}
 ${sec('video', 'Returns the playable video for a song. Use it for video players and video chat bots. Seeking (HTTP Range) is supported.', `GET ${B}/api/video?q=aarzu&amp;key=YOUR_KEY`, `{\n  "success": true,\n  "title": "Aarzu",\n  "duration": "3:45",\n  "video": "https://.../video-link"\n}`)}
-<div class="glass card" id="limits"><h3>Free plan limits</h3><div class="sc"><table><tr><th>Audio</th><th>Video</th><th>Search</th><th>Valid for</th><th>Rate</th></tr><tr><td>${s.freeAudio}</td><td>${s.freeVideo}</td><td>${s.freeSearch}</td><td>${s.freeDays} days</td><td>${s.defaultRpm}/min</td></tr></table></div><p class="mu small">Failed requests are not counted against your quota. Seeking inside a song you already played is free. Need more? Contact <a href="https://t.me/${esc(DEV)}">@${esc(DEV)}</a> for the paid plan.</p></div>
+<div class="glass card" id="limits"><h3>Free plan limits</h3><div class="sc"><table><tr><th>Audio</th><th>Video</th><th>Search</th><th>Terabox</th><th>Instagram</th><th>Valid for</th><th>Rate</th></tr><tr><td>${s.freeAudio}</td><td>${s.freeVideo}</td><td>${s.freeSearch}</td><td>${s.freeTerabox ?? 500}</td><td>${s.freeIg ?? 500}</td><td>${s.freeDays} days</td><td>${s.defaultRpm}/min</td></tr></table></div><p class="mu small">Failed requests are not counted against your quota. Seeking inside a song you already played is free. Need more? Contact <a href="https://t.me/${esc(DEV)}">@${esc(DEV)}</a> for the paid plan.</p></div>
 ${paidBanner()}
 <div class="glass card" id="errors"><h3>Errors</h3><div class="sc"><table><tr><th>Code</th><th>Meaning</th></tr><tr><td>400</td><td>Missing <code>q</code></td></tr><tr><td>401</td><td>Missing or invalid key</td></tr><tr><td>403</td><td>Key expired or disabled</td></tr><tr><td>429</td><td>Quota finished or rate limit hit</td></tr><tr><td>502 / 503</td><td>Source error or endpoint disabled</td></tr></table></div>${code(`{ "success": false, "error": "Invalid API key. Contact @${esc(DEV)} for key." }`)}</div></div>`, { user: u, active: 'docs' }));
 }));

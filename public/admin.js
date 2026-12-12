@@ -56,18 +56,18 @@ async function overview() {
 let U = [];
 const drawUsers = () => {
   const q = ($('#uq').value || '').toLowerCase(), list = q ? U.filter(x => (x.name + ' ' + x.email + ' ' + (x.signupIp || '')).toLowerCase().includes(q)) : U;
-  $('#users').innerHTML = list.map(x => `<tr data-uid="${x._id}" data-email="${esc(x.email)}"><td>${esc(x.name)}</td><td>${esc(x.email)}</td><td>${x.googleId ? 'Google' : (x.emailVerified ? 'Verified' : 'Password')}</td><td class="mu"><code>${esc(x.signupIp || '-')}</code></td><td>${x.keys}</td><td>${x.a}</td><td>${x.v}</td><td>${x.s}</td><td class="mu">${new Date(x.createdAt).toLocaleDateString()}</td>
-<td class="nw"><button class="btn v s" data-u="give">Give key</button> <button class="btn g s" data-u="keys">Keys</button> <button class="btn g s" data-u="off">Disable keys</button> <button class="btn g s" data-u="on">Enable keys</button> <button class="btn g s" data-u="pw">Password</button> <button class="btn g s" data-u="reset">Reset use</button> <button class="btn r s" data-u="del">Delete</button></td></tr>`).join('') || '<tr><td class="mu" colspan="10">No users found</td></tr>';
+  $('#users').innerHTML = list.map(x => `<tr data-uid="${x._id}" data-email="${esc(x.email)}"><td>${esc(x.name)}</td><td>${esc(x.email)}</td><td>${x.googleId ? 'Google' : (x.emailVerified ? 'Verified' : 'Password')}</td><td class="mu"><code>${esc(x.signupIp || '-')}</code></td><td>${x.keys}</td><td>${x.a}</td><td>${x.v}</td><td>${x.s}</td><td>${x.tb || 0}</td><td>${x.ig || 0}</td><td class="mu">${new Date(x.createdAt).toLocaleDateString()}</td>
+<td class="nw"><button class="btn v s" data-u="give">Give key</button> <button class="btn g s" data-u="keys">Keys</button> <button class="btn g s" data-u="off">Disable keys</button> <button class="btn g s" data-u="on">Enable keys</button> <button class="btn g s" data-u="pw">Password</button> <button class="btn g s" data-u="reset">Reset use</button> <button class="btn r s" data-u="del">Delete</button></td></tr>`).join('') || '<tr><td class="mu" colspan="12">No users found</td></tr>';
 };
 async function users() { const u = await api('users'); if (u.error) return toast(u.error, 'er'); U = u; drawUsers(); }
 
 /* ── KEYS ── */
 let kf = 'all', nkMode = 'admin';
 const PRESETS = {
-  free:    { name: 'Free key',    plan: 'free', a: 500,   v: 25,   s: 500,   rpm: 30,  d: 30 },
-  starter: { name: 'Starter 1K',  plan: 'paid', a: 1000,  v: 150,  s: 2000,  rpm: 60,  d: 30 },
-  pro:     { name: 'Pro 10K',     plan: 'paid', a: 10000, v: 1500, s: 25000, rpm: 150, d: 30 },
-  vip:     { name: 'VIP Unlimited', plan: 'paid', a: 0,   v: 0,    s: 0,     rpm: 300, d: '' }
+  free:    { name: 'Free key',    plan: 'free', a: 500,   v: 25,   s: 500,   tb: 500,   ig: 500,   rpm: 30,  d: 30 },
+  starter: { name: 'Starter 1K',  plan: 'paid', a: 1000,  v: 150,  s: 2000,  tb: 2000,  ig: 2000,  rpm: 60,  d: 30 },
+  pro:     { name: 'Pro 10K',     plan: 'paid', a: 10000, v: 1500, s: 25000, tb: 25000, ig: 25000, rpm: 150, d: 30 },
+  vip:     { name: 'VIP Unlimited', plan: 'paid', a: 0,   v: 0,    s: 0,     tb: 0,     ig: 0,     rpm: 300, d: '' }
 };
 const pct = (u, l) => !l || l <= 0 ? 0 : Math.min(100, (u || 0) / l * 100);
 function kcard(x) {
@@ -79,7 +79,7 @@ function kcard(x) {
 <div class="mu small em">${esc(x.email || '-')}</div>
 <div class="keybox"><code>${esc(x.key)}</code><button class="btn g s" data-k="copy">Copy</button></div>
 <div class="row wrapr"><button class="btn g s" data-k="curl">Copy curl</button><button class="btn g s" data-k="clone">Clone</button><button class="btn g s" data-k="logs">Logs</button><button class="btn g s" data-k="custom">Set custom</button><button class="btn g s" data-k="regen">Randomize</button></div>
-<div class="fgrid sm">${L('in-a', 'Audio', x.limits?.audio, x.used?.audio)}${L('in-v', 'Video', x.limits?.video, x.used?.video)}${L('in-s', 'Search', x.limits?.search, x.used?.search)}
+<div class="fgrid sm">${L('in-a', 'Audio', x.limits?.audio, x.used?.audio)}${L('in-v', 'Video', x.limits?.video, x.used?.video)}${L('in-s', 'Search', x.limits?.search, x.used?.search)}${L('in-tb', 'Terabox', x.limits?.terabox, x.used?.terabox)}${L('in-ig', 'Instagram', x.limits?.ig, x.used?.ig)}
 <div class="f"><label>Requests / min</label><input class="in-rpm" type="number" min="1" value="${x.rpm || ''}"></div><div class="f"><label>Expires</label><input class="in-exp" type="date" value="${day(x.expiresAt)}"></div>
 <div class="f"><label>Plan</label><select class="in-plan"><option ${x.plan === 'free' ? 'selected' : ''}>free</option><option ${x.plan !== 'free' ? 'selected' : ''}>paid</option></select></div>
 <div class="f span2"><label>Note / Buyer</label><input class="in-note" type="text" placeholder="@telegram · notes" value="${esc(x.note || '')}"></div>
@@ -107,6 +107,8 @@ async function openNew(mode, email = '', clone = null) {
   $('#nk-a').value = clone ? (clone.limits?.audio ?? 0) : (f ? S.freeAudio : 0);
   $('#nk-v').value = clone ? (clone.limits?.video ?? 0) : (f ? S.freeVideo : 0);
   $('#nk-s').value = clone ? (clone.limits?.search ?? 0) : (f ? S.freeSearch : 0);
+  $('#nk-tb').value = clone ? (clone.limits?.terabox ?? 0) : (f ? (S.freeTerabox ?? 500) : 0);
+  $('#nk-ig').value = clone ? (clone.limits?.ig ?? 0) : (f ? (S.freeIg ?? 500) : 0);
   $('#nk-rpm').value = clone ? (clone.rpm || S.defaultRpm || 30) : (S.defaultRpm || 30);
   $('#nk-d').value = f ? S.freeDays : '';
   $('#nk-plan').value = clone ? (clone.plan || 'paid') : 'paid';
@@ -119,13 +121,13 @@ async function createKey() {
   const g = i => $('#' + i).value.trim(), custom = g('nk-custom');
   if (custom && !KEY_RE.test(custom)) return $('#nk-msg').textContent = 'Custom key: 6–64 characters, letters, numbers, _ or -';
   $('#nk').disabled = true;
-  const r = await api('keys', 'POST', { type: nkMode, name: g('nk-name'), email: g('nk-email'), note: g('nk-note'), custom, audio: g('nk-a'), video: g('nk-v'), search: g('nk-s'), rpm: g('nk-rpm'), days: g('nk-d'), plan: $('#nk-plan').value, allowedEps: g('nk-eps'), allowedIps: g('nk-ips') });
+  const r = await api('keys', 'POST', { type: nkMode, name: g('nk-name'), email: g('nk-email'), note: g('nk-note'), custom, audio: g('nk-a'), video: g('nk-v'), search: g('nk-s'), terabox: g('nk-tb'), ig: g('nk-ig'), rpm: g('nk-rpm'), days: g('nk-d'), plan: $('#nk-plan').value, allowedEps: g('nk-eps'), allowedIps: g('nk-ips') });
   $('#nk').disabled = false;
   if (!r.key) return $('#nk-msg').textContent = r.error || 'Could not create the key';
   $('#nk-msg').textContent = ''; $('#nk-key').textContent = r.key; $('#nk-out').hidden = false; toast('Key created');
   setKf(nkMode === 'free' ? 'free' : 'admin');
 }
-const cardBody = (card, extra = {}) => { const g = c => card.querySelector('input.' + c + ',select.' + c); return { name: g('nm').value, note: g('in-note')?.value || '', allowedEps: g('in-eps')?.value || '', allowedIps: g('in-ips')?.value || '', audio: g('in-a').value, video: g('in-v').value, search: g('in-s').value, rpm: g('in-rpm').value, expiresAt: g('in-exp').value, active: g('act').checked, plan: g('in-plan').value, ...extra }; };
+const cardBody = (card, extra = {}) => { const g = c => card.querySelector('input.' + c + ',select.' + c); return { name: g('nm').value, note: g('in-note')?.value || '', allowedEps: g('in-eps')?.value || '', allowedIps: g('in-ips')?.value || '', audio: g('in-a').value, video: g('in-v').value, search: g('in-s').value, terabox: g('in-tb')?.value ?? 0, ig: g('in-ig')?.value ?? 0, rpm: g('in-rpm').value, expiresAt: g('in-exp').value, active: g('act').checked, plan: g('in-plan').value, ...extra }; };
 async function keyAction(b) {
   const card = b.closest('[data-id]'), id = card.dataset.id, a = b.dataset.k;
   const done = (r, msg) => { if (r.error) return toast(r.error, 'er'); toast(msg); keys(); };
@@ -163,7 +165,7 @@ async function playground() {
 }
 
 /* ── SETTINGS ── */
-const SF = ['upstream', 'upstream2', 'teraboxUpstream', 'igUpstream', 'defaultRpm', 'freeDays', 'freeAudio', 'freeVideo', 'freeSearch', 'banner', 'googleClientId'];
+const SF = ['upstream', 'upstream2', 'teraboxUpstream', 'igUpstream', 'defaultRpm', 'freeDays', 'freeAudio', 'freeVideo', 'freeSearch', 'freeTerabox', 'freeIg', 'banner', 'googleClientId'];
 async function settings() {
   const s = await loadSettings();
   if (s.error) return toast(s.error, 'er');
@@ -205,7 +207,7 @@ document.addEventListener('click', async e => {
   const pr = t.closest('[data-preset]'); if (pr) {
     const p = PRESETS[pr.dataset.preset]; if (!p) return;
     $('#nk-name').value = p.name; $('#nk-plan').value = p.plan;
-    $('#nk-a').value = p.a; $('#nk-v').value = p.v; $('#nk-s').value = p.s; $('#nk-rpm').value = p.rpm; $('#nk-d').value = p.d;
+    $('#nk-a').value = p.a; $('#nk-v').value = p.v; $('#nk-s').value = p.s; $('#nk-tb').value = p.tb; $('#nk-ig').value = p.ig; $('#nk-rpm').value = p.rpm; $('#nk-d').value = p.d;
     return toast('Applied ' + p.name + ' preset');
   }
   const bip = t.closest('[data-blockip]'); if (bip) {
@@ -370,7 +372,7 @@ $('#st-ping').onclick = async () => {
 };
 $('#sv').onclick = async () => {
   const g = i => $('#st-' + i).value;
-  const r = await api('settings', 'POST', { upstream: g('upstream'), upstream2: g('upstream2'), teraboxUpstream: g('teraboxUpstream'), igUpstream: g('igUpstream'), defaultRpm: g('defaultRpm'), freeDays: g('freeDays'), freeAudio: g('freeAudio'), freeVideo: g('freeVideo'), freeSearch: g('freeSearch'), banner: g('banner'), googleClientId: g('googleClientId'), googleClientSecret: g('googleClientSecret'), blockedIps: $('#st-blockedIps').value, maintenance: $('#st-maintenance').checked, off: ['audio', 'video', 'search', 'flac', 'suggest', 'artist', 'trending', 'terabox', 'ig'].filter(x => !$('#st-on-' + x).checked) });
+  const r = await api('settings', 'POST', { upstream: g('upstream'), upstream2: g('upstream2'), teraboxUpstream: g('teraboxUpstream'), igUpstream: g('igUpstream'), defaultRpm: g('defaultRpm'), freeDays: g('freeDays'), freeAudio: g('freeAudio'), freeVideo: g('freeVideo'), freeSearch: g('freeSearch'), freeTerabox: g('freeTerabox'), freeIg: g('freeIg'), banner: g('banner'), googleClientId: g('googleClientId'), googleClientSecret: g('googleClientSecret'), blockedIps: $('#st-blockedIps').value, maintenance: $('#st-maintenance').checked, off: ['audio', 'video', 'search', 'flac', 'suggest', 'artist', 'trending', 'terabox', 'ig'].filter(x => !$('#st-on-' + x).checked) });
   if (r.error) return toast(r.error, 'er'); S = r.settings || S; await settings(); toast('Settings saved');
 };
 $('#cc').onclick = async () => { await api('cache/clear', 'POST'); toast('Media & key cache cleared'); };
