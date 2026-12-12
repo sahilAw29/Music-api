@@ -47,7 +47,7 @@ logSchema.index({ t: -1 });
 logSchema.index({ ep: 1, t: -1 });
 logSchema.index({ status: 1, t: -1 });
 const Log = mongoose.model('Log', logSchema);
-const Setting = mongoose.model('Setting', new S({ _id: String, upstream: String, upstream2: String, teraboxUpstream: String, igUpstream: String, useBackup: Boolean, defaultRpm: Number, freeDays: Number, freeAudio: Number, freeVideo: Number, freeSearch: Number, maintenance: Boolean, freeOff: Boolean, off: [String], banner: String, blockedIps: [String], googleClientId: String, googleClientSecret: String, smtpHost: String, smtpPort: Number, smtpUser: String, smtpPass: String, smtpFrom: String }));
+const Setting = mongoose.model('Setting', new S({ _id: String, upstream: String, upstream2: String, teraboxUpstream: String, igUpstream: String, useBackup: Boolean, defaultRpm: Number, freeDays: Number, freeAudio: Number, freeVideo: Number, freeSearch: Number, maintenance: Boolean, freeOff: Boolean, off: [String], banner: String, blockedIps: [String], googleClientId: String, googleClientSecret: String, smtpHost: String, smtpPort: Number, smtpUser: String, smtpPass: String, smtpFrom: String, requireEmailOtp: Boolean }));
 
 /* ── HELPERS ── */
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -66,6 +66,9 @@ const me = async req => { const p = verify(req.cookies.tk); return p ? User.find
 const isAdmin = req => verify(req.cookies.ak)?.admin === true;
 let cache = null, at = 0;
 const getSet = async () => { if (cache && Date.now() - at < 60000) return cache; const d = { ...DEFAULTS, ...((await Setting.findById('main').lean()) || {}) }; d.off = d.off || []; d.blockedIps = d.blockedIps || []; d.freeOff = !!d.freeOff; cache = d; at = Date.now(); return cache; };
+const isSmtpConfigured = s => !!(String(s.smtpHost || SMTP_HOST || '').trim() && String(s.smtpUser || SMTP_USER || '').trim() && (s.smtpPass || SMTP_PASS));
+const isOtpRequired = s => (typeof s.requireEmailOtp === 'boolean' ? s.requireEmailOtp : isSmtpConfigured(s));
+const settingsView = s => ({ ...s, smtpPass: '', googleClientSecret: '', smtpConfigured: isSmtpConfigured(s), googleSecretConfigured: !!(s.googleClientSecret || GSEC), requireEmailOtp: isOtpRequired(s) });
 let buf = []; const flush = () => { if (!buf.length) return; const b = buf; buf = []; Log.insertMany(b, { ordered: false }).catch(() => { }); };
 setInterval(flush, 3000).unref(); const log = e => { buf.push(e); if (buf.length > 200) flush(); };
 const isUserFree = k => k.plan === 'free' && k.createdBy !== 'admin'; // keys users made themselves after login
@@ -258,13 +261,19 @@ app.post('/auth/register', slow, async (req, res) => {
   if (!EMAIL_RE.test(email) || !password || password.length < 6) return res.status(400).json({ error: 'Enter a valid email and a password of 6+ characters.' });
   if (await User.exists({ email })) return res.status(409).json({ error: 'Email already registered. Log in instead.' });
   if (await User.exists({ signupIp: ip })) return res.status(403).json({ error: `Only 1 account allowed per IP address. Log in to your existing account or contact @${DEV}.` });
-  await issueOtp(req, res, { email, purpose: 'register', name: String(name || '').trim().slice(0, 40) || email.split('@')[0], hash: await bcrypt.hash(password, 10), ip });
+  const cleanName = String(name || '').trim().slice(0, 40) || email.split('@')[0], pwHash = await bcrypt.hash(password, 10), s = await getSet();
+  if (isOtpRequired(s)) return issueOtp(req, res, { email, purpose: 'register', name: cleanName, hash: pwHash, ip });
+  const u = await User.create({ name: cleanName, email, hash: pwHash, signupIp: ip, lastIp: ip, emailVerified: false });
+  return loginOk(req, res, u);
 });
 app.post('/auth/login', slow, async (req, res) => {
   const ip = getIp(req), email = String(req.body.email || '').trim().toLowerCase();
   const u = await User.findOne({ email });
   if (!u?.hash || !(await bcrypt.compare(req.body.password || '', u.hash))) return res.status(401).json({ error: 'Wrong email or password.' });
-  await issueOtp(req, res, { email, purpose: 'login', ip });
+  const s = await getSet();
+  if (isOtpRequired(s)) return issueOtp(req, res, { email, purpose: 'login', ip });
+  await User.updateOne({ _id: u._id }, { lastIp: ip });
+  return loginOk(req, res, u);
 });
 app.post('/auth/verify-code', slow, async (req, res) => {
   const ip = getIp(req), email = String(req.body.email || '').trim().toLowerCase(), code = String(req.body.code || '').replace(/\D/g, ''), purpose = req.body.purpose === 'register' ? 'register' : 'login';
@@ -409,7 +418,8 @@ ${inp('nk-eps', 'Allowed endpoints (empty = all)', 'text', 'search,audio,video,f
 
 <section class="tab" id="t-settings" hidden><div class="glass card"><div class="row wrapr"><h3 class="grow">Global &amp; Upstream Settings</h3><button class="btn g s" id="st-smtp-test" type="button">Test SMTP</button><button class="btn g s" id="st-ping" type="button">Test Upstreams</button></div><div id="st-health" class="row wrapr"></div><div class="fgrid">${inp('st-upstream', 'Primary upstream URL', 'url')}${inp('st-upstream2', 'Backup upstream URL', 'url')}${inp('st-teraboxUpstream', 'Custom Terabox API URL (optional)', 'url')}${inp('st-igUpstream', 'Custom IG API URL (optional)', 'url')}${inp('st-defaultRpm', 'Default requests / min per key')}${inp('st-freeDays', 'Free key valid days')}${inp('st-freeAudio', 'Free audio limit')}${inp('st-freeVideo', 'Free video limit')}${inp('st-freeSearch', 'Free search limit')}${inp('st-banner', 'Site announcement banner (optional)', 'text', 'e.g. New Terabox & IG downloader APIs live!')}${inp('st-googleClientId', 'Google OAuth Client ID (for Google Sign-Up)', 'text', '123456-abc.apps.googleusercontent.com')}${inp('st-googleClientSecret', 'Google OAuth Client Secret (optional override)', 'password', 'GOCSPX-...')}${inp('st-smtpHost', 'SMTP Host (for Email OTP)', 'text', 'smtp.gmail.com')}${inp('st-smtpPort', 'SMTP Port', 'number', '465')}${inp('st-smtpUser', 'SMTP Email / User', 'email', 'yourname@gmail.com')}${inp('st-smtpPass', 'SMTP App Password', 'password', '16-char app password')}${inp('st-smtpFrom', 'SMTP From Email (optional)', 'email', 'noreply@yourdomain.com')}
 <div class="f span2"><label for="st-blockedIps">Blocked IPs (comma or newline separated)</label><textarea id="st-blockedIps" style="min-height:76px" placeholder="e.g. 185.19.1.5, 45.22.10.1"></textarea></div></div>
-<div class="row wrapr tgs">${tog('st-on-audio', 'Audio on')}${tog('st-on-video', 'Video on')}${tog('st-on-search', 'Search on')}${tog('st-on-flac', 'FLAC on')}${tog('st-on-suggest', 'Suggest on')}${tog('st-on-artist', 'Artist on')}${tog('st-on-trending', 'Trending on')}${tog('st-on-terabox', 'Terabox on')}${tog('st-on-ig', 'IG on')}${tog('st-maintenance', 'Maintenance mode (blocks all)')}</div>
+<div class="row wrapr tgs">${tog('st-on-audio', 'Audio on')}${tog('st-on-video', 'Video on')}${tog('st-on-search', 'Search on')}${tog('st-on-flac', 'FLAC on')}${tog('st-on-suggest', 'Suggest on')}${tog('st-on-artist', 'Artist on')}${tog('st-on-trending', 'Trending on')}${tog('st-on-terabox', 'Terabox on')}${tog('st-on-ig', 'IG on')}${tog('st-requireEmailOtp', 'Require Email OTP on Login/Signup (needs SMTP)')}${tog('st-maintenance', 'Maintenance mode (blocks all)')}</div>
+<div class="mu small" style="margin-top:8px"><b>SMTP Email OTP Setup (Gmail):</b> Enable 2-Step Verification on Google Account → create an <b>App Password</b> → set Host <code>smtp.gmail.com</code>, Port <code>465</code>, User <code>your@gmail.com</code>, Password <code>16-char App Password</code> → Save Settings → click <b>Test SMTP</b>. Leave <i>Require Email OTP</i> off to allow password login/signup immediately without SMTP.</div>
 <div class="row"><button class="btn" id="sv">Save settings</button></div>
 <h3 class="danger">Danger zone</h3><div class="row wrapr"><button class="btn g s" id="cc">Clear media &amp; key cache</button><button class="btn g s" id="ra">Reset all usage</button><button class="btn r s" id="cl">Clear all logs</button></div></div></section></div>`,
   { nav: false, attr: ` data-admin="${esc(AP)}"`, src: ['https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js', `/admin.js?v=${V}`] });
@@ -570,11 +580,11 @@ A.put('/db/:c/:id', wrap(async (req, res) => {
 }));
 A.post('/db/:c', wrap(async (req, res) => { const M = COLS[req.params.c]; if (!M) return res.status(404).json({ error: 'no such collection' }); const r = await M.collection.insertOne(revive({ ...req.body })); cache = null; res.json({ ok: true, id: r.insertedId }); }));
 A.delete('/db/:c/:id', wrap(async (req, res) => { const M = COLS[req.params.c]; if (!M) return res.status(404).json({ error: 'no such collection' }); await M.collection.deleteOne({ _id: oid(req.params.id) }); cache = null; res.json({ ok: true }); }));
-A.get('/settings', wrap(async (req, res) => res.json(await getSet())));
+A.get('/settings', wrap(async (req, res) => res.json(settingsView(await getSet()))));
 A.post('/settings', wrap(async (req, res) => {
   const b = req.body, n = (v, d) => num(v) > 0 ? num(v) : d;
-  await Setting.findByIdAndUpdate('main', { upstream: String(b.upstream || DEFAULTS.upstream).trim().replace(/\/+$/, ''), upstream2: String(b.upstream2 || '').trim().replace(/\/+$/, ''), teraboxUpstream: String(b.teraboxUpstream || '').trim().replace(/\/+$/, ''), igUpstream: String(b.igUpstream || '').trim().replace(/\/+$/, ''), defaultRpm: n(b.defaultRpm, DEFAULTS.defaultRpm), freeDays: n(b.freeDays, DEFAULTS.freeDays), freeAudio: num(b.freeAudio), freeVideo: num(b.freeVideo), freeSearch: num(b.freeSearch), maintenance: !!b.maintenance, off: Array.isArray(b.off) ? b.off.filter(x => Object.hasOwn(EP, x)) : [], banner: String(b.banner || '').trim().slice(0, 240), blockedIps: cleanList(b.blockedIps, false), googleClientId: String(b.googleClientId || '').trim(), ...(b.googleClientSecret ? { googleClientSecret: String(b.googleClientSecret).trim() } : {}), smtpHost: String(b.smtpHost || '').trim(), smtpPort: num(b.smtpPort) || 465, smtpUser: String(b.smtpUser || '').trim(), ...(b.smtpPass ? { smtpPass: String(b.smtpPass) } : {}), smtpFrom: String(b.smtpFrom || '').trim() }, { upsert: true });
-  cache = null; res.json({ ok: true, settings: await getSet() });
+  await Setting.findByIdAndUpdate('main', { upstream: String(b.upstream || DEFAULTS.upstream).trim().replace(/\/+$/, ''), upstream2: String(b.upstream2 || '').trim().replace(/\/+$/, ''), teraboxUpstream: String(b.teraboxUpstream || '').trim().replace(/\/+$/, ''), igUpstream: String(b.igUpstream || '').trim().replace(/\/+$/, ''), defaultRpm: n(b.defaultRpm, DEFAULTS.defaultRpm), freeDays: n(b.freeDays, DEFAULTS.freeDays), freeAudio: num(b.freeAudio), freeVideo: num(b.freeVideo), freeSearch: num(b.freeSearch), maintenance: !!b.maintenance, off: Array.isArray(b.off) ? b.off.filter(x => Object.hasOwn(EP, x)) : [], banner: String(b.banner || '').trim().slice(0, 240), blockedIps: cleanList(b.blockedIps, false), googleClientId: String(b.googleClientId || '').trim(), ...(b.googleClientSecret ? { googleClientSecret: String(b.googleClientSecret).trim() } : {}), smtpHost: String(b.smtpHost || '').trim(), smtpPort: num(b.smtpPort) || 465, smtpUser: String(b.smtpUser || '').trim(), ...(b.smtpPass ? { smtpPass: String(b.smtpPass) } : {}), smtpFrom: String(b.smtpFrom || '').trim(), requireEmailOtp: !!b.requireEmailOtp }, { upsert: true });
+  cache = null; res.json({ ok: true, settings: settingsView(await getSet()) });
 }));
 
 /* ── PUBLIC PAGES ── */
