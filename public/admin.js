@@ -348,7 +348,17 @@ async function runGitUpdate(btn, out) {
   const msg = r.msg || (r.updated ? `Updated (${r.before} → ${r.after})` : `Already up to date (${r.after})`);
   if (out) out.innerHTML = `<span class="pill ok">${esc(msg)}</span>${r.commitMsg ? ` <span class="mu small">${esc(r.commitMsg)}</span>` : ''}`;
   toast(msg);
-  if (r.updated) setTimeout(() => location.reload(), 900);
+  if (r.updated && r.restarting) {
+    const start = Date.now();
+    const waitUp = async () => {
+      try { const h = await fetch('/health', { cache: 'no-store' }); if (h.ok) return location.reload(); } catch {}
+      if (Date.now() - start < 20000) setTimeout(waitUp, 700);
+      else location.reload();
+    };
+    setTimeout(waitUp, 1100);
+  } else if (r.updated) {
+    setTimeout(() => location.reload(), 900);
+  }
 }
 if ($('#st-git')) $('#st-git').onclick = () => runGitUpdate($('#st-git'), $('#st-health'));
 $('#st-ping').onclick = async () => {

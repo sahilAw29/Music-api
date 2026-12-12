@@ -541,8 +541,9 @@ A.post('/db/:c', wrap(async (req, res) => { const M = COLS[req.params.c]; if (!M
 A.delete('/db/:c/:id', wrap(async (req, res) => { const M = COLS[req.params.c]; if (!M) return res.status(404).json({ error: 'no such collection' }); await M.collection.deleteOne({ _id: oid(req.params.id) }); cache = null; res.json({ ok: true }); }));
 A.get('/settings', wrap(async (req, res) => res.json(settingsView(await getSet()))));
 A.post('/github/update', wrap(async (req, res) => {
-  const { execFile } = require('child_process');
-  const git = (...args) => new Promise((ok, fail) => execFile('git', args, { cwd: __dirname, timeout: 25000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (e, out, err) => e ? fail(new Error((err || out || e.message).trim())) : ok(out.trim())));
+  const { execFile, spawn } = require('child_process');
+  const runCmd = (bin, args, timeout = 25000) => new Promise((ok, fail) => execFile(bin, args, { cwd: __dirname, timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (e, out, err) => e ? fail(new Error((err || out || e.message).trim())) : ok(out.trim())));
+  const git = (...args) => runCmd('git', args);
   try {
     const branch = (await git('rev-parse', '--abbrev-ref', 'HEAD').catch(() => '')) || 'main';
     const before = await git('rev-parse', '--short', 'HEAD');
@@ -550,9 +551,26 @@ A.post('/github/update', wrap(async (req, res) => {
     await git('pull', '--ff-only', 'origin', branch);
     const after = await git('rev-parse', '--short', 'HEAD');
     const commitMsg = await git('log', '-1', '--pretty=%s').catch(() => '');
-    kc.clear(); paid.clear(); hits.clear(); cache = null; clearCache();
     const updated = before !== after;
-    res.json({ ok: true, updated, before, after, branch, commitMsg, msg: updated ? `Updated from GitHub (${before} → ${after})` : `Already up to date (${after})` });
+    if (updated) {
+      const changed = await git('diff', '--name-only', before, after).catch(() => '');
+      if (changed.split('\n').includes('package.json')) await runCmd('npm', ['install', '--omit=dev'], 60000).catch(() => {});
+    }
+    kc.clear(); paid.clear(); hits.clear(); cache = null; clearCache();
+    res.json({ ok: true, updated, restarting: updated, before, after, branch, commitMsg, msg: updated ? `Updated from GitHub (${before} → ${after}) — restarting…` : `Already up to date (${after})` });
+    if (updated) {
+      setTimeout(() => {
+        flush();
+        const managed = process.env.pm_id != null || process.env.NODE_APP_INSTANCE != null || process.env.INVOCATION_ID;
+        let done = false;
+        const respawn = () => {
+          if (done) return; done = true;
+          if (!managed) spawn(process.execPath, [__filename, ...process.argv.slice(2)], { cwd: __dirname, detached: true, stdio: 'ignore', env: process.env }).unref();
+          process.exit(0);
+        };
+        if (httpSrv) { httpSrv.close(respawn); setTimeout(respawn, 1200).unref(); } else respawn();
+      }, 250);
+    }
   } catch (e) { res.status(500).json({ error: e.message || 'GitHub update failed.' }); }
 }));
 A.post('/settings', wrap(async (req, res) => {
@@ -951,5 +969,6 @@ ${pricingGrid(s, u)}
 }));
 app.use((req, res) => req.accepts('html') ? res.status(404).send(page('Not found · Nazriya API', '<div class="lock"><div class="glass card"><h2>Page not found</h2><p class="mu">This link is wrong or the page moved.</p><a class="btn w" href="/">Go home</a></div></div>')) : res.status(404).json({ error: 'Not found' }));
 app.use((err, req, res, next) => { console.error(err); if (res.headersSent) return res.destroy(); res.status(500).json({ error: 'Server error' }); });
-mongoose.connect(MONGO_URI, { dbName: cfg.DB_NAME || 'musicapi', maxPoolSize: 30, minPoolSize: 5, serverSelectionTimeoutMS: 5000 }).then(() => app.listen(PORT, () => console.log(`Running on http://localhost:${PORT}  ·  admin: http://localhost:${PORT}${AP}`))).catch(e => { console.error('Mongo error:', e.message); process.exit(1); });
+let httpSrv = null;
+mongoose.connect(MONGO_URI, { dbName: cfg.DB_NAME || 'musicapi', maxPoolSize: 30, minPoolSize: 5, serverSelectionTimeoutMS: 5000 }).then(() => { httpSrv = app.listen(PORT, () => console.log(`Running on http://localhost:${PORT}  ·  admin: http://localhost:${PORT}${AP}`)); }).catch(e => { console.error('Mongo error:', e.message); process.exit(1); });
 process.on('SIGTERM', () => { flush(); setTimeout(() => process.exit(0), 500); });
