@@ -292,13 +292,67 @@ $('#at-run').onclick = async () => {
   let qs = q ? `${param}=${encodeURIComponent(q)}` : ''; if (ep === 'suggest') qs += '&hl=en';
   const url = `/api/${ep}` + (qs ? '?' + qs : ''), t0 = performance.now();
   $('#at-run').disabled = true; $('#at-out').innerHTML = '<span class="mu">Loading stream / response…</span>'; $('#at-media').innerHTML = ''; $('#at-pre').hidden = true;
-  if (ep === 'audio' || ep === 'video' || ep === 'flac' || ep === 'terabox') {
+  if (ep === 'audio' || ep === 'video' || ep === 'flac' || ep === 'terabox' || ep === 'ig') {
     const src = url + (qs ? '&' : '?') + 'key=' + encodeURIComponent(key);
+    const dl = `<a class="btn g s" href="${src}" download>Download ${ep === 'terabox' || ep === 'ig' ? 'file' : ep}</a>`;
+    if (ep === 'ig') {
+      try {
+        const r = await fetch(url, { headers: { 'x-api-key': key } });
+        const ct = r.headers.get('content-type') || '';
+        const ms = Math.round(performance.now() - t0);
+        if (r.ok && /^video\//i.test(ct)) {
+          if (r.body?.cancel) r.body.cancel().catch(() => {});
+          const m = document.createElement('video');
+          m.controls = true; m.autoplay = true; m.preload = 'auto'; m.playsInline = true;
+          m.style.width = '100%'; m.style.maxHeight = '380px'; m.src = src;
+          $('#at-out').innerHTML = `<span class="pill ok">VIDEO READY</span> <span class="mu small">${ms} ms</span> ${dl}`;
+          $('#at-media').appendChild(m); $('#at-run').disabled = false; return;
+        }
+        if (r.ok && /^image\//i.test(ct)) {
+          if (r.body?.cancel) r.body.cancel().catch(() => {});
+          const im = document.createElement('img');
+          im.src = src; im.style.cssText = 'max-width:100%;max-height:380px;border-radius:4px';
+          $('#at-out').innerHTML = `<span class="pill ok">PIC READY</span> <span class="mu small">${ms} ms</span> ${dl}`;
+          $('#at-media').appendChild(im); $('#at-run').disabled = false; return;
+        }
+        const txt = await r.text(); let parsed = null, s = txt;
+        try { parsed = JSON.parse(txt); s = JSON.stringify(parsed, null, 2); } catch {}
+        if (r.ok && parsed?.media?.length) {
+          const zipBtn = `<a class="btn g s" href="${url}&zip=1&key=${encodeURIComponent(key)}" download>Download All (.zip)</a>`;
+          $('#at-out').innerHTML = `<span class="pill ok">${parsed.media.length} ITEMS READY</span> <span class="mu small">${ms} ms</span> ${zipBtn}`;
+          const grid = document.createElement('div');
+          grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px';
+          parsed.media.forEach((it, idx) => {
+            const box = document.createElement('div');
+            box.style.cssText = 'border:1px solid var(--line);padding:8px;border-radius:4px;background:var(--bg2)';
+            const mSrc = `${url}&stream=1&index=${idx}&key=${encodeURIComponent(key)}`;
+            if (it.type === 'video') {
+              const v = document.createElement('video');
+              v.controls = true; v.playsInline = true; v.preload = 'metadata';
+              v.style.cssText = 'width:100%;max-height:300px;border-radius:4px'; v.src = mSrc;
+              box.appendChild(v);
+            } else {
+              const im = document.createElement('img');
+              im.loading = 'lazy'; im.style.cssText = 'width:100%;max-height:300px;object-fit:contain;border-radius:4px'; im.src = mSrc;
+              box.appendChild(im);
+            }
+            const a = document.createElement('a'); a.className = 'btn g s'; a.style.marginTop = '6px';
+            a.href = mSrc; a.download = ''; a.textContent = `Download ${it.type === 'video' ? 'Video' : 'Pic'} #${idx + 1}`;
+            box.appendChild(a); grid.appendChild(box);
+          });
+          $('#at-media').appendChild(grid);
+          $('#at-pre').textContent = s.length > 10000 ? s.slice(0, 10000) + '\n…' : s; $('#at-pre').hidden = false;
+          $('#at-run').disabled = false; return;
+        }
+        $('#at-out').innerHTML = `<span class="pill ${r.ok ? 'ok' : 'er'}">HTTP ${r.status}</span> <span class="mu small">${ms} ms</span>`;
+        $('#at-pre').textContent = s.length > 10000 ? s.slice(0, 10000) + '\n…' : s; $('#at-pre').hidden = false;
+      } catch { $('#at-out').innerHTML = '<span class="er">Stream failed</span>'; }
+      $('#at-run').disabled = false; return;
+    }
     const isVid = ep === 'video' || ep === 'terabox';
     const m = document.createElement(isVid ? 'video' : 'audio');
     m.controls = true; m.autoplay = true; m.preload = 'auto'; if (isVid) m.playsInline = true;
     m.style.width = '100%'; m.style.maxHeight = '380px'; m.src = src;
-    const dl = `<a class="btn g s" href="${src}" download>Download ${ep === 'terabox' ? 'file' : ep}</a>`;
     m.onloadedmetadata = () => { $('#at-out').innerHTML = `<span class="pill ok">READY</span> <span class="mu small">${Math.round(performance.now() - t0)} ms</span> ${dl}`; $('#at-run').disabled = false; };
     m.onerror = async () => {
       $('#at-media').innerHTML = '';

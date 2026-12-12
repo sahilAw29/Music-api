@@ -946,7 +946,7 @@ const ALL_EPS = [
   ['artist', 'Artist ki info aur uske songs.', [['name', 'Haan', 'Artist ka naam']], 'name=arijit+singh'],
   ['trending', 'Abhi trending songs.', [['n', 'Nahi', 'Kitne songs (1–100)']], 'n=20'],
   ['terabox', 'Terabox link ko direct stream/download karta hai (default). Folder ke liye ?index=N, metadata ke liye ?info=1, ya ?zip=1 use karo.', [['url', 'Haan', 'Terabox share URL (ya ?terabox=...)'], ['index', 'Nahi', 'Folder me se file index (0, 1, ...)'], ['info', 'Nahi', '1 = sirf JSON metadata'], ['zip', 'Nahi', '1 = sabhi files .zip me download']], 'url=https://terabox.com/s/1example'],
-  ['ig', 'Instagram Reel, Post aur Carousel downloader API.', [['url', 'Haan', 'Instagram Reel / Post URL']], 'url=https://www.instagram.com/reel/example/']
+  ['ig', 'Instagram Reel, Post aur Carousel downloader: single video/pic direct stream hota hai; carousel me sabhi videos aur sabhi pics ki list milti hai (?index=N, ?info=1, ?zip=1).', [['url', 'Haan', 'Instagram Reel / Post URL'], ['index', 'Nahi', 'Carousel item index (0, 1, ...)'], ['info', 'Nahi', '1 = sirf JSON metadata'], ['zip', 'Nahi', '1 = sabhi videos/pics .zip me']], 'url=https://www.instagram.com/reel/example/']
 ];
 app.get('/redocs', wrap(async (req, res) => {
   const [u, s] = await Promise.all([me(req), getSet()]), B = `${req.protocol}://${req.get('host')}`;

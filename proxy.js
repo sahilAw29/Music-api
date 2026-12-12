@@ -10,7 +10,7 @@ const EP = {
   artist:   { path: '/artist',     bucket: 'search', params: ['name'],    need: 'name' }, // artist info + songs
   trending: { path: '/trending',   bucket: 'search', params: ['n'],       need: null },   // trending songs, n optional
   terabox:  { path: '/terabox',    bucket: 'terabox', params: ['url', 'terabox', 'index', 'stream', 'info', 'json', 'zip'], need: null, custom: true }, // Terabox downloader
-  ig:       { path: '/ig',         bucket: 'ig',      params: ['url', 'stream', 'index'], need: 'url', custom: true }  // Instagram downloader
+  ig:       { path: '/ig',         bucket: 'ig',      params: ['url', 'stream', 'index', 'info', 'json', 'zip'], need: 'url', custom: true }  // Instagram downloader
 };
 
 const CACHE_TTL = 60 * 60 * 1000;
@@ -431,7 +431,10 @@ function igShortcodeToId(sc) {
   } catch { return null; }
 }
 
+const igCache = new Map();
 async function extractIg(rawUrl, s) {
+  const cHit = igCache.get(rawUrl);
+  if (cHit && cHit.exp > Date.now()) return cHit.res;
   if (s?.igUpstream) {
     try {
       const r = await fetchWithTimeout(s.igUpstream.replace(/\/+$/, '') + '?url=' + encodeURIComponent(rawUrl), { headers: { 'User-Agent': UA } }, 20000);
@@ -628,14 +631,17 @@ async function extractIg(rawUrl, s) {
   author = author || (/class="UsernameText"[^>]*>([^<]+)</i.exec(embHtml) || /"username"\s*:\s*"([^"]+)"/.exec(embHtml) || [])[1] || null;
   caption = caption || (/class="Caption"[^>]*>[\s\S]*?<br\s*\/?>([\s\S]*?)<\/div>/i.exec(embHtml) || [])[1]?.replace(/<[^>]+>/g, '').trim() || null;
   const idxUrl = `/api/ig?url=${encodeURIComponent(rawUrl)}&stream=1`;
+  const zipUrl = `/api/ig?url=${encodeURIComponent(rawUrl)}&zip=1`;
   const mappedMedia = media.map((m, i) => ({ ...m, index: i, stream: `${idxUrl}&index=${i}` }));
+  const videos = mappedMedia.filter(m => m.type === 'video');
+  const pics = mappedMedia.filter(m => m.type === 'image');
 
-  return {
+  const outRes = {
     status: 200,
     body: {
       success: true,
       count: mappedMedia.length,
-      type: mappedMedia[0].type,
+      type: mappedMedia.length > 1 ? 'carousel' : mappedMedia[0].type,
       shortcode,
       author,
       title: title || (caption ? caption.slice(0, 80) : null),
@@ -643,24 +649,53 @@ async function extractIg(rawUrl, s) {
       thumbnail: mappedMedia[0].thumbnail || (mappedMedia[0].type === 'image' ? mappedMedia[0].url : null),
       download_url: mappedMedia[0].url,
       stream_url: `${idxUrl}&index=0`,
+      zip_url: zipUrl,
+      videos,
+      pics,
+      images: pics,
       media: mappedMedia
     }
   };
+  igCache.set(rawUrl, { res: outRes, exp: Date.now() + 600000 });
+  return outRes;
 }
 
 async function handleCustom(ep, o, s, cacheKey, res, req) {
   if (ep === 'terabox') return handleTerabox(o, s, cacheKey, res, req);
   const out = await extractIg(o.url, s);
-  if (out.status === 200 && (o.stream === '1' || o.stream === 'true') && out.body.media?.length) {
-    const idx = Math.min(out.body.media.length - 1, Math.max(0, parseInt(o.index || '0', 10) || 0));
-    const chosen = out.body.media[idx];
+  const list = out.body.media || [];
+
+  if (out.status === 200 && (o.zip === '1' || o.zip === 'true') && list.length) {
+    const zipEntries = [];
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      try {
+        const fr = await fetchWithTimeout(item.url, { headers: { 'User-Agent': UA, Referer: 'https://www.instagram.com/' } }, 120000);
+        if (!fr.ok) continue;
+        const data = Buffer.from(await fr.arrayBuffer());
+        const ext = item.type === 'video' ? 'mp4' : 'jpg';
+        zipEntries.push({ name: `ig_${out.body.shortcode || 'media'}_${i + 1}.${ext}`, data });
+      } catch {}
+    }
+    if (!zipEntries.length) { res.status(502).json({ success: false, error: 'Could not download Instagram files for zip.' }); return 502; }
+    const zbuf = buildZip(zipEntries);
+    res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="ig_${out.body.shortcode || 'media'}.zip"`, 'Content-Length': zbuf.length });
+    res.status(200).send(zbuf);
+    return 200;
+  }
+
+  const wantJson = o.info === '1' || o.info === 'true' || o.json === '1';
+  const wantStream = !wantJson && list.length && (o.stream === '1' || o.stream === 'true' || o.index != null || list.length === 1);
+  if (out.status === 200 && wantStream) {
+    const idx = Math.min(list.length - 1, Math.max(0, parseInt(o.index || '0', 10) || 0));
+    const chosen = list[idx];
     const hdrs = { 'User-Agent': UA, Referer: 'https://www.instagram.com/' };
     const range = req?.get?.('range');
     if (range) hdrs.Range = range;
     const up = await fetchWithTimeout(chosen.url, { headers: hdrs }, 120000);
     const ext = chosen.type === 'video' ? 'mp4' : 'jpg';
     const ct = up.headers.get('content-type') || (chosen.type === 'video' ? 'video/mp4' : 'image/jpeg');
-    const outH = { 'Content-Type': ct, 'Content-Disposition': `inline; filename="ig_${out.body.shortcode || 'media'}_${idx}.${ext}"`, 'Accept-Ranges': 'bytes', 'X-Cache': 'MISS' };
+    const outH = { 'Content-Type': ct, 'Content-Disposition': `inline; filename="ig_${out.body.shortcode || 'media'}_${idx + 1}.${ext}"`, 'Accept-Ranges': 'bytes', 'Cross-Origin-Resource-Policy': 'cross-origin', 'X-Cache': 'MISS' };
     const cl = up.headers.get('content-length'), cr = up.headers.get('content-range');
     if (cl) outH['Content-Length'] = cl;
     if (cr && up.status === 206) outH['Content-Range'] = cr;
@@ -668,6 +703,7 @@ async function handleCustom(ep, o, s, cacheKey, res, req) {
     Readable.fromWeb(up.body).on('error', () => res.destroy()).pipe(res);
     return up.status;
   }
+
   const buf = Buffer.from(JSON.stringify(out.body));
   if (out.status === 200) putJson(cacheKey, { buf, type: 'application/json; charset=utf-8', exp: Date.now() + JSON_TTL });
   res.set('X-Cache', 'MISS');
