@@ -858,7 +858,9 @@ ${bar('Audio + FLAC', k.used?.audio, k.limits?.audio)}${bar('Video', k.used?.vid
   const tk = keys.find(k => k.active && !(k.expiresAt && k.expiresAt < now) && !(s.freeOff && isUserFree(k)));
   const tester = tk ? `<div class="glass card" id="tester" data-key="${esc(tk.key)}"><h3>Try it</h3><p class="mu">Runs a real request with <b>${esc(tk.name)}</b>. It counts toward your quota.</p>
 <div class="row wrapr"><select aria-label="Endpoint"><option value="search">search</option><option value="audio">audio</option><option value="video">video</option><option value="flac">flac</option><option value="suggest">suggest</option><option value="artist">artist</option><option value="trending">trending</option><option value="terabox">terabox</option><option value="ig">ig</option></select><input class="grow" placeholder="Song name, e.g. aarzu" aria-label="Song name"><button class="btn">Run</button></div><div class="out"></div><pre hidden></pre>
-<h3 class="mt">Your request</h3><pre class="cp">curl "${esc(B)}/api/search?q=aarzu" -H "x-api-key: ${esc(tk.key)}"</pre></div>` : '';
+<h3 class="mt">Your request</h3><pre class="cp">${esc(B)}/api/search?q=aarzu&amp;key=${esc(tk.key)}
+
+curl "${esc(B)}/api/search?q=aarzu" -H "x-api-key: ${esc(tk.key)}"</pre></div>` : '';
   res.send(page('Dashboard · Nazriya API', `<div class="wrap dash"><div class="hi"><h2>Hi, ${esc(u.name)}</h2><p class="mu">${esc(u.email)}</p></div>
 ${notice}<div class="dgrid"><div class="stack">${cards || '<div class="glass card"><h3>Create your API key</h3><p class="mu">Free plan, ready instantly.</p><label for="kn">Key name (optional)</label><input id="kn" maxlength="40" placeholder="e.g. My Music Bot"><button class="btn w" id="mk">Create free key</button><div class="msg" id="msg" role="alert"></div></div>'}</div>${tester}</div><div class="glass card"><h3>Need more requests?</h3><p class="mu">Paid API ke liye contact karo <a href="https://t.me/${esc(DEV)}">@${esc(DEV)}</a>. <a href="/docs">Read the docs</a> to see every endpoint.</p></div></div>`, { user: u, active: 'dash' }));
 }));

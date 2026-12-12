@@ -137,21 +137,27 @@ if (T) {
       const isVid = ep === 'video' || ep === 'terabox';
       const m = document.createElement(isVid ? 'video' : 'audio');
       m.controls = true; m.autoplay = true; m.preload = 'auto'; if (isVid) m.playsInline = true;
+      m.style.cssText = 'width:100%;max-height:380px;margin-top:8px';
       m.src = src;
-      m.onloadedmetadata = () => { out.innerHTML = `<span class="pill ok">READY</span> ${dl}`; btn.disabled = false; };
+      const st = document.createElement('div');
+      st.className = 'row wrapr';
+      st.innerHTML = `<span class="mu">Connecting to ${ep} stream…</span> ${dl}`;
+      out.innerHTML = '';
+      out.append(st, m);
+      m.onloadedmetadata = () => { st.innerHTML = `<span class="pill ok">READY</span> ${dl}`; btn.disabled = false; };
       m.onerror = async () => {
-        out.innerHTML = '<span class="er">Checking response…</span>';
+        st.innerHTML = '<span class="er">Checking response…</span>';
         try {
           const r = await fetch(url, { headers: { 'x-api-key': T.dataset.key } });
           const ct = r.headers.get('content-type') || '';
           if (r.ok && /^image\//i.test(ct)) {
             if (r.body?.cancel) r.body.cancel().catch(() => {});
-            const im = document.createElement('img'); im.src = src; im.style.cssText = 'max-width:100%;max-height:340px;border-radius:4px';
-            out.innerHTML = `<span class="pill ok">IMAGE READY</span> ${dl}`; out.appendChild(im); btn.disabled = false; return;
+            const im = document.createElement('img'); im.src = src; im.style.cssText = 'max-width:100%;max-height:340px;border-radius:4px;margin-top:8px';
+            out.innerHTML = ''; st.innerHTML = `<span class="pill ok">IMAGE READY</span> ${dl}`; out.append(st, im); btn.disabled = false; return;
           }
           if (r.ok && !/json|text/i.test(ct)) {
             if (r.body?.cancel) r.body.cancel().catch(() => {});
-            out.innerHTML = `<span class="pill ok">FILE READY</span> ${dl}`; btn.disabled = false; return;
+            st.innerHTML = `<span class="pill ok">FILE READY</span> ${dl}`; btn.disabled = false; return;
           }
           const txt = await r.text();
           let s; try { s = JSON.stringify(JSON.parse(txt), null, 2); } catch { s = txt; }
@@ -159,8 +165,6 @@ if (T) {
         } catch { out.innerHTML = '<span class="er">Network error, try again.</span>'; }
         btn.disabled = false;
       };
-      out.innerHTML = `<span class="mu">Connecting to ${ep} stream…</span> ${dl}`;
-      out.appendChild(m);
       return;
     }
     try {

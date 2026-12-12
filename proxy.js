@@ -62,8 +62,7 @@ function parseRange(h, size) {
 function open(base, ep, qs, range, ac) {
   const ms = ep === 'video' || ep === 'flac' ? 90000 : 45000;
   const t = setTimeout(() => ac.abort(), ms);
-  const headers = { Connection: 'keep-alive' };
-  if (range) headers.range = range;
+  const headers = { 'User-Agent': UA, Connection: 'keep-alive' };
   return fetch(base + EP[ep].path + (qs ? '?' + qs : ''), { headers, signal: ac.signal }).finally(() => clearTimeout(t));
 }
 
@@ -117,7 +116,7 @@ async function send(r, req, res, cacheKey, ac) {
   };
 
   if (r.status === 206) return stream(206, false);
-  if (!range) return stream(200, true);
+  if (!range || String(range).trim() === 'bytes=0-') return stream(200, true);
 
   let c = cache.get(cacheKey);
   if (!c) {
@@ -252,7 +251,7 @@ async function fetchTbAjaxFiles(rawUrl) {
   return null;
 }
 
-const TB_HOSTS = /terabox|1024terabox|teraboxapp|teraboxlink|nephobox|mirrobox|freeterabox|4funbox|tibibox|momerybox/i;
+const TB_HOSTS = /terabox|1024terabox|teraboxapp|teraboxlink|terasharelink|1024tera|teraboxcdn|nephobox|mirrobox|freeterabox|4funbox|tibibox|momerybox/i;
 function parseSurl(raw) {
   try {
     const u = new URL(raw);
