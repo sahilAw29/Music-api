@@ -1,0 +1,547 @@
+// Upstream proxy + native Terabox & Instagram downloaders with HTTP Range & RAM caching.
+const { Readable } = require('stream');
+
+const EP = {
+  audio:    { path: '/song/audio', bucket: 'audio',  params: ['q'],       need: 'q' },
+  video:    { path: '/song/video', bucket: 'video',  params: ['q'],       need: 'q' },
+  search:   { path: '/search',     bucket: 'search', params: ['q'],       need: 'q' },
+  flac:     { path: '/song/flac',  bucket: 'audio',  params: ['q'],       need: 'q' },    // lossless audio, counts as audio
+  suggest:  { path: '/suggest',    bucket: 'search', params: ['q', 'hl'], need: 'q' },    // search suggestions
+  artist:   { path: '/artist',     bucket: 'search', params: ['name'],    need: 'name' }, // artist info + songs
+  trending: { path: '/trending',   bucket: 'search', params: ['n'],       need: null },   // trending songs, n optional
+  terabox:  { path: '/terabox',    bucket: 'search', params: ['url', 'terabox', 'index', 'stream', 'info', 'json', 'zip'], need: null, custom: true }, // Terabox downloader
+  ig:       { path: '/ig',         bucket: 'search', params: ['url'],     need: 'url', custom: true }  // Instagram downloader
+};
+
+const CACHE_TTL = 60 * 60 * 1000;
+const CACHE_MAX = 400 * 1024 * 1024;
+const SINGLE_MAX = 60 * 1024 * 1024;
+const JSON_TTL = 30 * 60 * 1000;
+const JSON_MAX = 2500;
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
+
+const cache = new Map();
+let cacheBytes = 0;
+const jcache = new Map();
+const inflight = new Map();
+
+setInterval(() => {
+  const n = Date.now();
+  for (const [k, v] of cache) if (v.exp < n) drop(k);
+  for (const [k, v] of jcache) if (v.exp < n) jcache.delete(k);
+}, 60000).unref();
+
+function drop(k) {
+  const v = cache.get(k);
+  if (v) { cacheBytes -= v.buf.length; cache.delete(k); }
+}
+
+function put(k, v) {
+  if (v.buf.length > SINGLE_MAX) return;
+  if (cache.has(k)) drop(k);
+  while (cacheBytes + v.buf.length > CACHE_MAX && cache.size) drop(cache.keys().next().value);
+  cache.set(k, v);
+  cacheBytes += v.buf.length;
+}
+
+function putJson(k, v) {
+  if (jcache.has(k)) jcache.delete(k);
+  while (jcache.size >= JSON_MAX) jcache.delete(jcache.keys().next().value);
+  jcache.set(k, v);
+}
+
+function parseRange(h, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(h || '').trim());
+  if (!m || (m[1] === '' && m[2] === '')) return 'full';
+  let start, end;
+  if (m[1] === '') { const n = +m[2]; if (!n) return null; start = Math.max(0, size - n); end = size - 1; }
+  else { start = +m[1]; end = m[2] === '' ? size - 1 : Math.min(+m[2], size - 1); }
+  return start > end || start >= size ? null : { start, end };
+}
+
+function open(base, ep, qs, range, ac) {
+  const ms = ep === 'video' || ep === 'flac' ? 90000 : 45000;
+  const t = setTimeout(() => ac.abort(), ms);
+  const headers = { Connection: 'keep-alive' };
+  if (range) headers.range = range;
+  return fetch(base + EP[ep].path + (qs ? '?' + qs : ''), { headers, signal: ac.signal }).finally(() => clearTimeout(t));
+}
+
+const isText = t => /json|text|xml|javascript/i.test(t);
+const cancel = r => { try { r?.body?.cancel().catch(() => {}); } catch {} };
+
+async function send(r, req, res, cacheKey, ac) {
+  const type = r.headers.get('content-type') || 'application/json', range = req.get('range');
+  const buffered = async () => Buffer.from(await r.arrayBuffer());
+
+  if (r.status >= 400 || isText(type)) {
+    const b = await buffered();
+    if (r.status === 200 && b.length <= 2 * 1024 * 1024) putJson(cacheKey, { buf: b, type, exp: Date.now() + JSON_TTL });
+    res.set('X-Cache', 'MISS');
+    res.status(r.status).type(type).send(b);
+    return r.status;
+  }
+
+  res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+  const common = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=300', 'X-Cache': 'MISS' };
+  const enc = r.headers.get('content-encoding'), len = r.headers.get('content-length');
+  const raw = !enc || enc === 'identity';
+
+  const stream = (status, teeCache) => {
+    const h = { ...common };
+    if (raw && len) h['Content-Length'] = len;
+    const cr = r.headers.get('content-range');
+    if (cr && status === 206) h['Content-Range'] = cr;
+    res.writeHead(status, h);
+
+    const nodeStream = Readable.fromWeb(r.body);
+    const lenNum = raw && len ? parseInt(len, 10) : 0;
+    const shouldTee = teeCache && status === 200 && (!lenNum || lenNum <= SINGLE_MAX);
+    const chunks = shouldTee ? [] : null;
+    let total = 0;
+
+    if (shouldTee) {
+      nodeStream.on('data', chunk => {
+        total += chunk.length;
+        if (total <= SINGLE_MAX) chunks.push(chunk);
+        else chunks.length = 0;
+      });
+      nodeStream.on('end', () => {
+        if (chunks.length && total > 0 && total <= SINGLE_MAX) {
+          put(cacheKey, { buf: Buffer.concat(chunks, total), type, exp: Date.now() + CACHE_TTL });
+        }
+      });
+    }
+    nodeStream.on('error', () => res.destroy()).pipe(res);
+    return status;
+  };
+
+  if (r.status === 206) return stream(206, false);
+  if (!range) return stream(200, true);
+
+  let c = cache.get(cacheKey);
+  if (!c) {
+    const buf = await buffered();
+    c = { buf, type, exp: Date.now() + CACHE_TTL };
+    put(cacheKey, c);
+  }
+  return slice(c, range, res);
+}
+
+function slice(c, range, res) {
+  const size = c.buf.length;
+  const common = { 'Content-Type': c.type, 'Accept-Ranges': 'bytes', 'X-Cache': 'HIT', 'Cache-Control': 'private, max-age=300' };
+  if (!range) { res.writeHead(200, { ...common, 'Content-Length': size }); res.end(c.buf); return 200; }
+  const p = parseRange(range, size);
+  if (p === null) { res.writeHead(416, { ...common, 'Content-Range': `bytes */${size}` }); res.end(); return 416; }
+  if (p === 'full') { res.writeHead(200, { ...common, 'Content-Length': size }); res.end(c.buf); return 200; }
+  res.writeHead(206, { ...common, 'Content-Range': `bytes ${p.start}-${p.end}/${size}`, 'Content-Length': p.end - p.start + 1 });
+  res.end(c.buf.subarray(p.start, p.end + 1));
+  return 206;
+}
+
+const cached = k => {
+  const m = cache.get(k);
+  if (m && m.exp > Date.now()) return m;
+  const j = jcache.get(k);
+  if (j && j.exp > Date.now()) return j;
+  return null;
+};
+
+const fmtSize = b => {
+  const n = Number(b) || 0;
+  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+  if (n >= 1048576) return (n / 1048576).toFixed(2) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+  return n + ' B';
+};
+
+async function fetchWithTimeout(url, opts = {}, ms = 15000) {
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
+  try { return await fetch(url, { ...opts, signal: ac.signal }); }
+  finally { clearTimeout(t); }
+}
+
+const TB_AJAX = 'https://teraboxdownloaders.com/wp-admin/admin-ajax.php';
+const TB_REF = 'https://teraboxdownloaders.com/';
+let tbNonce = 'b200d3992b';
+
+async function refreshTbNonce() {
+  try {
+    const r = await fetchWithTimeout(TB_REF, { headers: { 'User-Agent': UA } }, 15000);
+    const html = await r.text();
+    const m = /"nonce"\s*:\s*"([a-f0-9]+)"/.exec(html);
+    if (m) tbNonce = m[1];
+  } catch {}
+  return tbNonce;
+}
+setInterval(() => refreshTbNonce(), 600000).unref();
+
+const VIDEO_EXTS = new Set(['mp4', 'mkv', 'mov', 'avi', 'webm', 'flv', 'm4v', '3gp']);
+const AUDIO_EXTS = new Set(['mp3', 'm4a', 'flac', 'wav', 'ogg', 'opus', 'aac']);
+const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'ico', 'tiff']);
+const MIME_MAP = {
+  mp4: 'video/mp4', mkv: 'video/x-matroska', mov: 'video/quicktime', avi: 'video/x-msvideo', webm: 'video/webm', flv: 'video/x-flv', m4v: 'video/x-m4v', '3gp': 'video/3gpp',
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', flac: 'audio/flac', wav: 'audio/wav', ogg: 'audio/ogg', opus: 'audio/opus', aac: 'audio/aac',
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml', ico: 'image/x-icon', tiff: 'image/tiff',
+  pdf: 'application/pdf', zip: 'application/zip', rar: 'application/x-rar-compressed', '7z': 'application/x-7z-compressed'
+};
+const getExt = fn => (String(fn || '').includes('.') ? String(fn).split('.').pop().toLowerCase() : '');
+const smartMime = (fn, fallback = 'application/octet-stream') => MIME_MAP[getExt(fn)] || fallback;
+const isInline = fn => { const e = getExt(fn); return VIDEO_EXTS.has(e) || AUDIO_EXTS.has(e) || IMAGE_EXTS.has(e) || e === 'pdf'; };
+function safeName(fname, url = '') {
+  let s = String(fname || 'file').replace(/[\\/:*?"<>|]/g, '_').trim() || 'file';
+  if (!/\.\w{2,5}$/.test(s)) {
+    const m = /\.(\w{2,5})(?:\?|$)/.exec(String(url || ''));
+    s += '.' + (m ? m[1] : 'bin');
+  }
+  return s;
+}
+
+const CRC_T = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+const crc32 = buf => { let c = 0xFFFFFFFF; for (let i = 0; i < buf.length; i++) c = CRC_T[(c ^ buf[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function buildZip(entries) {
+  const parts = [], central = [];
+  let offset = 0;
+  for (const { name, data } of entries) {
+    const nb = Buffer.from(name, 'utf8'), c = crc32(data), sz = data.length;
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(0x0800, 6);
+    lh.writeUInt32LE(c, 14); lh.writeUInt32LE(sz, 18); lh.writeUInt32LE(sz, 22); lh.writeUInt16LE(nb.length, 26);
+    parts.push(lh, nb, data);
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(0x0800, 8);
+    ch.writeUInt32LE(c, 16); ch.writeUInt32LE(sz, 20); ch.writeUInt32LE(sz, 24); ch.writeUInt16LE(nb.length, 28); ch.writeUInt32LE(offset, 42);
+    central.push(ch, nb);
+    offset += 30 + nb.length + sz;
+  }
+  const cd = Buffer.concat(central);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(entries.length, 8); eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, cd, eocd]);
+}
+
+const tbCache = new Map();
+async function fetchTbAjaxFiles(rawUrl) {
+  const hit = tbCache.get(rawUrl);
+  if (hit && hit.exp > Date.now()) return hit.files;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const r = await fetchWithTimeout(TB_AJAX, {
+        method: 'POST',
+        headers: { 'User-Agent': UA, Referer: TB_REF, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ action: 'terabox_fetch', nonce: tbNonce, url: rawUrl })
+      }, 30000);
+      const j = await r.json().catch(() => null);
+      if (j?.success && Array.isArray(j.data?.files) && j.data.files.length) {
+        tbCache.set(rawUrl, { files: j.data.files, exp: Date.now() + 600000 });
+        return j.data.files;
+      }
+      await refreshTbNonce();
+    } catch {}
+  }
+  return null;
+}
+
+const TB_HOSTS = /terabox|1024terabox|teraboxapp|teraboxlink|nephobox|mirrobox|freeterabox|4funbox|tibibox|momerybox/i;
+function parseSurl(raw) {
+  try {
+    const u = new URL(raw);
+    if (!TB_HOSTS.test(u.hostname)) return null;
+    const q = u.searchParams.get('surl');
+    if (q) return q.replace(/^1/, '');
+    const m = /\/s\/1?([A-Za-z0-9_-]+)/.exec(u.pathname);
+    return m ? m[1] : null;
+  } catch { return null; }
+}
+
+async function resolveTeraboxFiles(rawUrl, s) {
+  if (s?.teraboxUpstream) {
+    try {
+      const r = await fetchWithTimeout(s.teraboxUpstream.replace(/\/+$/, '') + '?url=' + encodeURIComponent(rawUrl), { headers: { 'User-Agent': UA } }, 20000);
+      if (r.ok) {
+        const j = await r.json().catch(() => null);
+        if (j && (j.download_url || j.dlink || j.files || j.list)) return { status: 200, custom: { success: true, ...j } };
+      }
+    } catch {}
+  }
+  if (!parseSurl(rawUrl)) return { status: 400, error: 'Invalid Terabox share URL. Example: https://terabox.com/s/1xxxx' };
+
+  const ajaxFiles = await fetchTbAjaxFiles(rawUrl);
+  if (ajaxFiles && ajaxFiles.length) {
+    const files = ajaxFiles.map((f, i) => {
+      const dl = f.download_url || f.dlink || '';
+      const fn = safeName(f.name || f.filename || 'file', dl);
+      return {
+        index: i, name: fn, filename: fn,
+        size: f.size || '0 B', size_formatted: typeof f.size === 'number' ? fmtSize(f.size) : String(f.size || '0 B'),
+        type: smartMime(fn), inline: isInline(fn),
+        download_url: dl,
+        stream: `/api/terabox?url=${encodeURIComponent(rawUrl)}&stream=1&index=${i}`
+      };
+    });
+    return { status: 200, files };
+  }
+
+  // Fallback: 1024terabox direct shorturlinfo
+  const surl = parseSurl(rawUrl), shorturl = '1' + surl;
+  const infoUrl = `https://www.1024terabox.com/api/shorturlinfo?app_id=250528&shorturl=${encodeURIComponent(shorturl)}&root=1`;
+  const [pageRes, fastInfoRes] = await Promise.all([
+    fetchWithTimeout(`https://www.1024terabox.com/sharing/link?surl=${encodeURIComponent(surl)}`, { headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml' } }, 8000).catch(() => null),
+    fetchWithTimeout(infoUrl, { headers: { 'User-Agent': UA, Referer: `https://www.1024terabox.com/sharing/link?surl=${surl}` } }, 8000).catch(() => null)
+  ]);
+  const html = pageRes ? await pageRes.text().catch(() => '') : '';
+  const jsToken = (/fn%28%22([A-F0-9]+)%22%29/i.exec(html) || /"jsToken"\s*:\s*"([^"]+)"/.exec(html) || [])[1] || '';
+  const dpLogid = (/"dp-logid"\s*:\s*"([^"]+)"/.exec(html) || [])[1] || '';
+  const setCookie = pageRes?.headers.get('set-cookie') || '';
+
+  let info = fastInfoRes ? await fastInfoRes.json().catch(() => null) : null;
+  if ((!info || info.errno !== 0) && jsToken) {
+    const infoRes = await fetchWithTimeout(`${infoUrl}&jsToken=${encodeURIComponent(jsToken)}`, {
+      headers: { 'User-Agent': UA, Referer: `https://www.1024terabox.com/sharing/link?surl=${surl}`, ...(setCookie ? { Cookie: setCookie } : {}) }
+    }, 8000).catch(() => null);
+    if (infoRes) info = await infoRes.json().catch(() => null);
+  }
+  if (!info || info.errno !== 0 || !Array.isArray(info.list) || !info.list.length) {
+    return { status: 404, error: info?.show_msg || 'Could not resolve Terabox link (link expired, private, or invalid).' };
+  }
+  let rawFiles = info.list;
+  if (!rawFiles[0].dlink && info.sign && info.timestamp && info.shareid && info.uk) {
+    const fids = JSON.stringify(rawFiles.map(f => f.fs_id));
+    const dlUrl = `https://www.1024terabox.com/share/download?app_id=250528&web=1&channel=dubox&clienttype=0&jsToken=${encodeURIComponent(jsToken)}&dp-logid=${encodeURIComponent(dpLogid)}&shareid=${info.shareid}&sign=${info.sign}&timestamp=${info.timestamp}&fid_list=${encodeURIComponent(fids)}&uk=${info.uk}`;
+    const dlRes = await fetchWithTimeout(dlUrl, { headers: { 'User-Agent': UA, Referer: `https://www.1024terabox.com/sharing/link?surl=${surl}`, ...(setCookie ? { Cookie: setCookie } : {}) } }, 8000).catch(() => null);
+    const dlJson = dlRes ? await dlRes.json().catch(() => null) : null;
+    if (dlJson?.list?.length) rawFiles = rawFiles.map((f, i) => ({ ...f, dlink: dlJson.list[i]?.dlink || f.dlink }));
+  }
+  const files = await Promise.all(rawFiles.map(async (f, i) => {
+    let direct = f.dlink || '';
+    if (direct) {
+      try {
+        const r = await fetchWithTimeout(direct, { method: 'HEAD', redirect: 'manual', headers: { 'User-Agent': UA } }, 2500);
+        const loc = r.headers.get('location');
+        if (loc) direct = loc;
+      } catch {}
+    }
+    const fn = safeName(f.server_filename || 'file', direct);
+    return {
+      index: i, fs_id: f.fs_id, name: fn, filename: fn,
+      size: Number(f.size) || 0, size_formatted: fmtSize(f.size),
+      type: smartMime(fn), inline: isInline(fn),
+      thumbnail: f.thumbs?.url3 || f.thumbs?.url2 || f.thumbs?.url1 || null,
+      dlink: f.dlink || null, download_url: direct || f.dlink || null,
+      stream: `/api/terabox?url=${encodeURIComponent(rawUrl)}&stream=1&index=${i}`
+    };
+  }));
+  return { status: 200, files };
+}
+
+async function handleTerabox(o, s, cacheKey, res, req) {
+  const rawUrl = o.url || o.terabox || '';
+  if (!rawUrl) {
+    const b = Buffer.from(JSON.stringify({ success: false, error: 'Missing ?url= or ?terabox= param.' }));
+    res.status(400).type('application/json').send(b); return 400;
+  }
+  const resolved = await resolveTeraboxFiles(rawUrl, s);
+  if (resolved.custom) {
+    const b = Buffer.from(JSON.stringify(resolved.custom));
+    putJson(cacheKey, { buf: b, type: 'application/json; charset=utf-8', exp: Date.now() + JSON_TTL });
+    res.set('X-Cache', 'MISS').status(200).type('application/json').send(b); return 200;
+  }
+  if (resolved.error || !resolved.files?.length) {
+    const st = resolved.status || 502;
+    res.status(st).type('application/json').send(Buffer.from(JSON.stringify({ success: false, error: resolved.error || 'Could not fetch Terabox files.' })));
+    return st;
+  }
+  const files = resolved.files;
+
+  if (o.zip === '1' || o.zip === 'true') {
+    const zipEntries = [];
+    for (const f of files) {
+      if (!f.download_url) continue;
+      try {
+        const up = await fetchWithTimeout(f.download_url, { headers: { 'User-Agent': UA, Referer: TB_REF } }, 90000);
+        if (up.ok) zipEntries.push({ name: f.name, data: Buffer.from(await up.arrayBuffer()) });
+      } catch {}
+    }
+    if (!zipEntries.length) { res.status(502).json({ success: false, error: 'Could not download files for zip.' }); return 502; }
+    const zbuf = buildZip(zipEntries);
+    res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="terabox_files.zip"', 'Content-Length': zbuf.length });
+    res.status(200).send(zbuf);
+    return 200;
+  }
+
+  if (o.info === '1' || o.info === 'true' || o.json === '1') {
+    const body = { ok: true, success: true, count: files.length, title: files[0].name, size: files[0].size_formatted, thumbnail: files[0].thumbnail || null, download_url: files[0].download_url, files };
+    const buf = Buffer.from(JSON.stringify(body));
+    putJson(cacheKey, { buf, type: 'application/json; charset=utf-8', exp: Date.now() + JSON_TTL });
+    res.set('X-Cache', 'MISS').status(200).type('application/json').send(buf);
+    return 200;
+  }
+
+  if (files.length > 1 && o.index == null && o.stream !== '1' && o.stream !== 'true') {
+    const body = { ok: true, success: true, message: 'Multiple files. Pass ?index=N to stream one, or ?zip=1 for all.', count: files.length, files };
+    const buf = Buffer.from(JSON.stringify(body));
+    putJson(cacheKey, { buf, type: 'application/json; charset=utf-8', exp: Date.now() + JSON_TTL });
+    res.set('X-Cache', 'MISS').status(200).type('application/json').send(buf);
+    return 200;
+  }
+
+  const idx = Math.min(files.length - 1, Math.max(0, parseInt(o.index || '0', 10) || 0));
+  const chosen = files[idx];
+  if (!chosen?.download_url) { res.status(502).json({ success: false, error: 'No download URL.' }); return 502; }
+  const hdrs = { 'User-Agent': UA, Referer: TB_REF };
+  const range = req?.get?.('range');
+  if (range) hdrs.Range = range;
+  const up = await fetchWithTimeout(chosen.download_url, { headers: hdrs }, 120000);
+  const ct = smartMime(chosen.name, up.headers.get('content-type') || 'application/octet-stream');
+  const cl = up.headers.get('content-length');
+  const cr = up.headers.get('content-range');
+  const disp = isInline(chosen.name) ? 'inline' : 'attachment';
+  const outH = { 'Content-Type': ct, 'Content-Disposition': `${disp}; filename="${chosen.name}"`, 'Accept-Ranges': 'bytes', 'X-Cache': 'MISS' };
+  if (cl) outH['Content-Length'] = cl;
+  if (cr && up.status === 206) outH['Content-Range'] = cr;
+  res.writeHead(up.status, outH);
+  Readable.fromWeb(up.body).on('error', () => res.destroy()).pipe(res);
+  return up.status;
+}
+
+const IG_RE = /^https?:\/\/(?:www\.|m\.)?instagram\.com\/(?:(p|reel|reels|tv)\/([A-Za-z0-9_-]+)|stories\/([^/?#]+)\/(\d+))/i;
+const unescHtml = s => String(s || '').replace(/\\u0026/g, '&').replace(/\\\//g, '/').replace(/&amp;/g, '&');
+
+async function extractIg(rawUrl, s) {
+  if (s?.igUpstream) {
+    try {
+      const r = await fetchWithTimeout(s.igUpstream.replace(/\/+$/, '') + '?url=' + encodeURIComponent(rawUrl), { headers: { 'User-Agent': UA } }, 20000);
+      if (r.ok) { const j = await r.json(); if (j && (j.download_url || j.media?.length || j.url)) return { status: 200, body: { success: true, ...j } }; }
+    } catch {}
+  }
+  const m = IG_RE.exec(rawUrl);
+  if (!m) return { status: 400, body: { success: false, error: 'Invalid Instagram URL. Pass a public post, reel, or IGTV link.' } };
+  const shortcode = m[2] || m[4];
+  if (!m[2]) return { status: 400, body: { success: false, error: 'Public posts, reels, and IGTV links are supported (stories require login).' } };
+
+  // Strategy 1: Instagram embed/captioned endpoint
+  const embedUrl = `https://www.instagram.com/p/${encodeURIComponent(shortcode)}/embed/captioned/`;
+  const embRes = await fetchWithTimeout(embedUrl, {
+    headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Accept: 'text/html,application/xhtml+xml' }
+  }, 15000).catch(() => null);
+  const embHtml = embRes ? await embRes.text().catch(() => '') : '';
+
+  const media = [];
+  const seen = new Set();
+  const pushMedia = (type, url, thumb = null) => {
+    const clean = unescHtml(url);
+    if (!clean || !clean.startsWith('http') || seen.has(clean)) return;
+    seen.add(clean);
+    media.push({ type, url: clean, thumbnail: thumb ? unescHtml(thumb) : null });
+  };
+
+  // Parse gql_data / contextJSON if present in embed HTML
+  const gqlMatch = /"gql_data"\s*:\s*(\{.+?\})\s*,\s*"has_next_page"|"shortcode_media"\s*:\s*(\{.+?\})\s*,\s*"extensions"/s.exec(embHtml);
+  if (gqlMatch) {
+    try {
+      const raw = gqlMatch[1] || ('{"shortcode_media":' + gqlMatch[2] + '}');
+      const parsed = JSON.parse(raw);
+      const sm = parsed.shortcode_media || parsed;
+      const sidecar = sm.edge_sidecar_to_children?.edges;
+      if (Array.isArray(sidecar) && sidecar.length) {
+        for (const e of sidecar) {
+          const n = e.node;
+          if (n?.video_url) pushMedia('video', n.video_url, n.display_url);
+          else if (n?.display_url) pushMedia('image', n.display_url, n.display_url);
+        }
+      } else if (sm?.video_url) {
+        pushMedia('video', sm.video_url, sm.display_url);
+      } else if (sm?.display_url) {
+        pushMedia('image', sm.display_url, sm.display_url);
+      }
+    } catch {}
+  }
+
+  // Regex fallback on embed HTML
+  if (!media.length && embHtml) {
+    for (const vm of embHtml.matchAll(/"video_url"\s*:\s*"([^"]+)"/g)) pushMedia('video', vm[1]);
+    if (!media.length) {
+      const vidTag = /<video[^>]+src="([^"]+)"/i.exec(embHtml);
+      if (vidTag) pushMedia('video', vidTag[1]);
+    }
+    const imgTag = /class="EmbeddedMediaImage"[^>]+src="([^"]+)"/i.exec(embHtml) || /"display_url"\s*:\s*"([^"]+)"/.exec(embHtml);
+    if (!media.length && imgTag) pushMedia('image', imgTag[1]);
+  }
+
+  // Strategy 2: GraphQL query fallback using CSRF cookie from post page
+  if (!media.length) {
+    try {
+      const pg = await fetchWithTimeout(`https://www.instagram.com/p/${encodeURIComponent(shortcode)}/`, { headers: { 'User-Agent': UA } }, 12000);
+      const sc = pg.headers.get('set-cookie') || '';
+      const csrf = (/csrftoken=([^;]+)/.exec(sc) || [])[1] || 'missing';
+      const body = new URLSearchParams({
+        variables: JSON.stringify({ shortcode, fetch_tagged_user_count: null, hoisted_comment_id: null, hoisted_reply_id: null }),
+        doc_id: '8845758582119845'
+      });
+      const gr = await fetchWithTimeout('https://www.instagram.com/graphql/query', {
+        method: 'POST',
+        headers: { 'User-Agent': UA, 'X-IG-App-ID': '936619743392459', 'X-CSRFToken': csrf, Cookie: `csrftoken=${csrf}`, Referer: `https://www.instagram.com/p/${shortcode}/`, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body
+      }, 12000);
+      const gj = await gr.json().catch(() => null);
+      const sm = gj?.data?.xdt_shortcode_media;
+      if (sm) {
+        const sidecar = sm.edge_sidecar_to_children?.edges;
+        if (Array.isArray(sidecar) && sidecar.length) {
+          for (const e of sidecar) {
+            const n = e.node;
+            if (n?.video_url) pushMedia('video', n.video_url, n.display_url);
+            else if (n?.display_url) pushMedia('image', n.display_url, n.display_url);
+          }
+        } else if (sm.video_url) pushMedia('video', sm.video_url, sm.display_url);
+        else if (sm.display_url) pushMedia('image', sm.display_url, sm.display_url);
+      }
+    } catch {}
+  }
+
+  if (!media.length) {
+    return { status: 404, body: { success: false, error: 'Could not extract Instagram media (post may be private, deleted, or rate-limited).' } };
+  }
+
+  const author = (/class="UsernameText"[^>]*>([^<]+)</i.exec(embHtml) || /"username"\s*:\s*"([^"]+)"/.exec(embHtml) || [])[1] || null;
+  const caption = (/class="Caption"[^>]*>[\s\S]*?<br\s*\/?>([\s\S]*?)<\/div>/i.exec(embHtml) || [])[1]?.replace(/<[^>]+>/g, '').trim() || null;
+
+  return {
+    status: 200,
+    body: {
+      success: true,
+      type: media[0].type,
+      shortcode,
+      author,
+      caption,
+      thumbnail: media[0].thumbnail || (media[0].type === 'image' ? media[0].url : null),
+      download_url: media[0].url,
+      media
+    }
+  };
+}
+
+async function handleCustom(ep, o, s, cacheKey, res, req) {
+  if (ep === 'terabox') return handleTerabox(o, s, cacheKey, res, req);
+  const out = await extractIg(o.url, s);
+  const buf = Buffer.from(JSON.stringify(out.body));
+  if (out.status === 200) putJson(cacheKey, { buf, type: 'application/json; charset=utf-8', exp: Date.now() + JSON_TTL });
+  res.set('X-Cache', 'MISS');
+  res.status(out.status).type('application/json').send(buf);
+  return out.status;
+}
+
+const cacheStats = () => ({ entries: cache.size, bytes: cacheBytes, jsonEntries: jcache.size });
+const clearCache = () => { cache.clear(); jcache.clear(); inflight.clear(); cacheBytes = 0; };
+
+module.exports = { EP, open, send, slice, cached, cancel, parseRange, cacheStats, clearCache, inflight, handleCustom };
