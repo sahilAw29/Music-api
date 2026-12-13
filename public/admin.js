@@ -173,7 +173,7 @@ async function settings() {
   $('#st-blockedIps').value = (s.blockedIps || []).join(', ');
   $('#st-googleClientSecret').value = '';
   $('#st-googleClientSecret').placeholder = s.googleSecretConfigured ? 'Configured — leave blank to keep' : 'GOCSPX-...';
-  $('#st-maintenance').checked = !!s.maintenance; for (const e of ['audio', 'video', 'search', 'flac', 'suggest', 'artist', 'trending', 'terabox', 'ig']) $('#st-on-' + e).checked = !(s.off || []).includes(e);
+  $('#st-maintenance').checked = !!s.maintenance; for (const e of ['audio', 'video', 'search', 'flac', 'suggest', 'artist', 'trending', 'terabox', 'ig', 'spotify']) { const el = $('#st-on-' + e); if (el) el.checked = !(s.off || []).includes(e); }
 }
 
 /* ── DATABASE ── */
@@ -288,11 +288,11 @@ $('#at-run').onclick = async () => {
   const key = ($('#at-custom').value || $('#at-key').value || '').trim(), ep = $('#at-ep').value, q = $('#at-q').value.trim();
   if (!key) return toast('Select or paste an API key', 'er');
   if (!q && ep !== 'trending') return $('#at-q').focus();
-  const param = ep === 'artist' ? 'name' : ep === 'trending' ? 'n' : (ep === 'terabox' || ep === 'ig') ? 'url' : 'q';
+  const param = ep === 'artist' ? 'name' : ep === 'trending' ? 'n' : (ep === 'terabox' || ep === 'ig') ? 'url' : (ep === 'spotify' ? (/^https?:\/\//i.test(q) ? 'url' : 'q') : 'q');
   let qs = q ? `${param}=${encodeURIComponent(q)}` : ''; if (ep === 'suggest') qs += '&hl=en';
   const url = `/api/${ep}` + (qs ? '?' + qs : ''), t0 = performance.now();
   $('#at-run').disabled = true; $('#at-out').innerHTML = '<span class="mu">Loading stream / response…</span>'; $('#at-media').innerHTML = ''; $('#at-pre').hidden = true;
-  if (ep === 'audio' || ep === 'video' || ep === 'flac' || ep === 'terabox' || ep === 'ig') {
+  if (ep === 'audio' || ep === 'video' || ep === 'flac' || ep === 'terabox' || ep === 'ig' || ep === 'spotify') {
     const src = url + (qs ? '&' : '?') + 'key=' + encodeURIComponent(key);
     const dl = `<a class="btn g s" href="${src}" download>Download ${ep === 'terabox' || ep === 'ig' ? 'file' : ep}</a>`;
     if (ep === 'ig') {
@@ -426,7 +426,7 @@ $('#st-ping').onclick = async () => {
 };
 $('#sv').onclick = async () => {
   const g = i => $('#st-' + i).value;
-  const r = await api('settings', 'POST', { upstream: g('upstream'), upstream2: g('upstream2'), teraboxUpstream: g('teraboxUpstream'), igUpstream: g('igUpstream'), defaultRpm: g('defaultRpm'), freeDays: g('freeDays'), freeAudio: g('freeAudio'), freeVideo: g('freeVideo'), freeSearch: g('freeSearch'), freeTerabox: g('freeTerabox'), freeIg: g('freeIg'), banner: g('banner'), googleClientId: g('googleClientId'), googleClientSecret: g('googleClientSecret'), blockedIps: $('#st-blockedIps').value, maintenance: $('#st-maintenance').checked, off: ['audio', 'video', 'search', 'flac', 'suggest', 'artist', 'trending', 'terabox', 'ig'].filter(x => !$('#st-on-' + x).checked) });
+  const r = await api('settings', 'POST', { upstream: g('upstream'), upstream2: g('upstream2'), teraboxUpstream: g('teraboxUpstream'), igUpstream: g('igUpstream'), defaultRpm: g('defaultRpm'), freeDays: g('freeDays'), freeAudio: g('freeAudio'), freeVideo: g('freeVideo'), freeSearch: g('freeSearch'), freeTerabox: g('freeTerabox'), freeIg: g('freeIg'), banner: g('banner'), googleClientId: g('googleClientId'), googleClientSecret: g('googleClientSecret'), blockedIps: $('#st-blockedIps').value, maintenance: $('#st-maintenance').checked, off: ['audio', 'video', 'search', 'flac', 'suggest', 'artist', 'trending', 'terabox', 'ig', 'spotify'].filter(x => $('#st-on-' + x) && !$('#st-on-' + x).checked) });
   if (r.error) return toast(r.error, 'er'); S = r.settings || S; await settings(); toast('Settings saved');
 };
 $('#cc').onclick = async () => { await api('cache/clear', 'POST'); toast('Media & key cache cleared'); };

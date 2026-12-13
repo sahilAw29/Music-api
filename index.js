@@ -136,6 +136,7 @@ app.get('/api/:ep', async (req, res) => {
     if (kd.allowedEps?.length && !kd.allowedEps.includes(ep)) return done(403, { error: `Endpoint /api/${ep} is not enabled for this API key.` });
     if (kd.allowedIps?.length && !kd.allowedIps.includes(ip)) return done(403, { error: 'This IP address is not allowed for this API key.' });
     if (ep === 'terabox' && !P.o.url) return done(400, { error: 'Missing url or terabox parameter.' });
+    if (ep === 'spotify' && !P.o.url && !P.o.q) return done(400, { error: 'Missing url or q parameter (pass a Spotify link or song name).' });
     if (def.need && !P.o[def.need]) return done(400, { error: `Missing ${def.need} parameter.` });
     const LIMIT = `Our API request limit has been reached. To get access to the paid API, please contact @${DEV}`;
     const range = req.get('range'), pk = k + '|' + ep + '|' + P.qs, free = !!range && (paid.get(pk) || 0) > Date.now(); // seek on an already-counted song/video
@@ -359,7 +360,7 @@ ${inp('nk-eps', 'Allowed endpoints (empty = all)', 'text', 'search,audio,video,f
 <div class="sc"><table><thead><tr><th>Name</th><th>Email</th><th>Login</th><th>IP</th><th>Keys</th><th>Audio</th><th>Video</th><th>Search</th><th>TB</th><th>IG</th><th>Joined</th><th></th></tr></thead><tbody id="users"></tbody></table></div></div></section>
 
 <section class="tab" id="t-logs" hidden>
-<div class="glass card"><div class="row wrapr"><select id="lg-ep"><option value="">All endpoints</option><option value="search">search</option><option value="audio">audio</option><option value="video">video</option><option value="flac">flac</option><option value="suggest">suggest</option><option value="artist">artist</option><option value="trending">trending</option><option value="terabox">terabox</option><option value="ig">ig</option></select>
+<div class="glass card"><div class="row wrapr"><select id="lg-ep"><option value="">All endpoints</option><option value="search">search</option><option value="audio">audio</option><option value="video">video</option><option value="flac">flac</option><option value="suggest">suggest</option><option value="artist">artist</option><option value="trending">trending</option><option value="terabox">terabox</option><option value="ig">ig</option><option value="spotify">spotify</option></select>
 <select id="lg-st"><option value="">All statuses</option><option value="ok">2xx Success</option><option value="4xx">4xx Client error</option><option value="5xx">5xx Server error</option></select>
 <input id="lg-q" type="search" placeholder="Filter by email, key, query or IP" class="grow">
 <label class="tg"><input id="lg-live" type="checkbox"><i></i>Live (5s)</label>
@@ -369,7 +370,7 @@ ${inp('nk-eps', 'Allowed endpoints (empty = all)', 'text', 'search,audio,video,f
 
 <section class="tab" id="t-test" hidden>
 <div class="glass card"><h3>Admin API Playground</h3><p class="mu">Run live requests against any endpoint using an existing key or a custom key string.</p>
-<div class="fgrid"><div class="f"><label for="at-key">Select key</label><select id="at-key"></select></div>${inp('at-custom', 'Or paste key', 'text', 'ak_...')}<div class="f"><label for="at-ep">Endpoint</label><select id="at-ep"><option value="search">search</option><option value="audio">audio</option><option value="video">video</option><option value="flac">flac</option><option value="suggest">suggest</option><option value="artist">artist</option><option value="trending">trending</option><option value="terabox">terabox</option><option value="ig">ig</option></select></div>${inp('at-q', 'Query / Artist / URL', 'text', 'aarzu')}</div>
+<div class="fgrid"><div class="f"><label for="at-key">Select key</label><select id="at-key"></select></div>${inp('at-custom', 'Or paste key', 'text', 'ak_...')}<div class="f"><label for="at-ep">Endpoint</label><select id="at-ep"><option value="search">search</option><option value="audio">audio</option><option value="video">video</option><option value="flac">flac</option><option value="suggest">suggest</option><option value="artist">artist</option><option value="trending">trending</option><option value="terabox">terabox</option><option value="ig">ig</option><option value="spotify">spotify</option></select></div>${inp('at-q', 'Query / Artist / URL', 'text', 'aarzu')}</div>
 <div class="row"><button class="btn" id="at-run">Run request</button><button class="btn g s" id="at-cc">Clear server cache</button><div id="at-out" class="row"></div></div>
 <div id="at-media" class="mt"></div><pre id="at-pre" hidden></pre></div></section>
 
@@ -378,7 +379,7 @@ ${inp('nk-eps', 'Allowed endpoints (empty = all)', 'text', 'search,audio,video,f
 
 <section class="tab" id="t-settings" hidden><div class="glass card"><div class="row wrapr"><h3 class="grow">Global &amp; Upstream Settings</h3><button class="btn v s" id="st-git" type="button">GitHub Update</button><button class="btn g s" id="st-ping" type="button">Test Upstreams</button></div><div id="st-health" class="row wrapr"></div><div class="fgrid">${inp('st-upstream', 'Primary upstream URL', 'url')}${inp('st-upstream2', 'Backup upstream URL', 'url')}${inp('st-teraboxUpstream', 'Custom Terabox API URL (optional)', 'url')}${inp('st-igUpstream', 'Custom IG API URL (optional)', 'url')}${inp('st-defaultRpm', 'Default requests / min per key')}${inp('st-freeDays', 'Free key valid days')}${inp('st-freeAudio', 'Free Audio / FLAC limit')}${inp('st-freeVideo', 'Free Video limit')}${inp('st-freeSearch', 'Free Search / YT limit')}${inp('st-freeTerabox', 'Free Terabox limit')}${inp('st-freeIg', 'Free Instagram limit')}${inp('st-banner', 'Site announcement banner (optional)', 'text', 'e.g. New Terabox & IG downloader APIs live!')}${inp('st-googleClientId', 'Google OAuth Client ID (for Google Sign-In)', 'text', '123456-abc.apps.googleusercontent.com')}${inp('st-googleClientSecret', 'Google OAuth Client Secret (optional override)', 'password', 'GOCSPX-...')}
 <div class="f span2"><label for="st-blockedIps">Blocked IPs (comma or newline separated)</label><textarea id="st-blockedIps" style="min-height:76px" placeholder="e.g. 185.19.1.5, 45.22.10.1"></textarea></div></div>
-<div class="row wrapr tgs">${tog('st-on-audio', 'Audio on')}${tog('st-on-video', 'Video on')}${tog('st-on-search', 'Search on')}${tog('st-on-flac', 'FLAC on')}${tog('st-on-suggest', 'Suggest on')}${tog('st-on-artist', 'Artist on')}${tog('st-on-trending', 'Trending on')}${tog('st-on-terabox', 'Terabox on')}${tog('st-on-ig', 'IG on')}${tog('st-maintenance', 'Maintenance mode (blocks all)')}</div>
+<div class="row wrapr tgs">${tog('st-on-audio', 'Audio on')}${tog('st-on-video', 'Video on')}${tog('st-on-search', 'Search on')}${tog('st-on-flac', 'FLAC on')}${tog('st-on-suggest', 'Suggest on')}${tog('st-on-artist', 'Artist on')}${tog('st-on-trending', 'Trending on')}${tog('st-on-terabox', 'Terabox on')}${tog('st-on-ig', 'IG on')}${tog('st-on-spotify', 'Spotify on')}${tog('st-maintenance', 'Maintenance mode (blocks all)')}</div>
 <div class="row"><button class="btn" id="sv">Save settings</button></div>
 <h3 class="danger">Danger zone</h3><div class="row wrapr"><button class="btn g s" id="cc">Clear media &amp; key cache</button><button class="btn g s" id="ra">Reset all usage</button><button class="btn r s" id="cl">Clear all logs</button></div></div></section></div>`,
   { nav: false, attr: ` data-admin="${esc(AP)}"`, src: ['https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js', `/admin.js?v=${V}`] });
@@ -703,7 +704,8 @@ ${appsShowcase()}
     ${epCard('07', 'Trending', 'Retrieve currently trending tracks with customizable result count (1–100).', '/api/trending?n=20', 'Uses Search quota', '/redocs#trending', 'View endpoint')}
     ${epCard('08', 'Terabox', 'Extract fast direct download links, file size, and thumbnails from Terabox URLs.', '/api/terabox?url=…', `${(s.freeTerabox ?? 500) > 0 ? (s.freeTerabox ?? 500) : '∞'} free requests`, '/redocs#terabox', 'View endpoint')}
     ${epCard('09', 'Instagram', 'Download public Instagram Reels, Posts, Carousels, and IGTV videos cleanly.', '/api/ig?url=…', `${(s.freeIg ?? 500) > 0 ? (s.freeIg ?? 500) : '∞'} free requests`, '/redocs#ig', 'View endpoint')}
-    ${epCard('10', 'OpenAPI', 'Import the complete OpenAPI 3.0.3 schema directly into Postman or Insomnia.', '/openapi.json', 'Machine-readable spec', '/openapi.json', 'Open JSON')}
+    ${epCard('10', 'Spotify Audio', 'Resolve any Spotify track URL or song name and stream fast direct audio (with Range seeking).', '/api/spotify?url=…', 'Uses Audio quota', '/redocs#spotify', 'View endpoint')}
+    ${epCard('11', 'OpenAPI', 'Import the complete OpenAPI 3.0.3 schema directly into Postman or Insomnia.', '/openapi.json', 'Machine-readable spec', '/openapi.json', 'Open JSON')}
   </div>
 </div></section>
 
@@ -857,7 +859,7 @@ ${bar('Audio + FLAC', k.used?.audio, k.limits?.audio)}${bar('Video', k.used?.vid
   const notice = s.freeOff ? `<div class="glass card notice"><h3>Free API is turned off</h3><p class="mu">${esc(FREE_OFF())}</p></div>` : '';
   const tk = keys.find(k => k.active && !(k.expiresAt && k.expiresAt < now) && !(s.freeOff && isUserFree(k)));
   const tester = tk ? `<div class="glass card" id="tester" data-key="${esc(tk.key)}"><h3>Try it</h3><p class="mu">Runs a real request with <b>${esc(tk.name)}</b>. It counts toward your quota.</p>
-<div class="row wrapr"><select aria-label="Endpoint"><option value="search">search</option><option value="audio">audio</option><option value="video">video</option><option value="flac">flac</option><option value="suggest">suggest</option><option value="artist">artist</option><option value="trending">trending</option><option value="terabox">terabox</option><option value="ig">ig</option></select><input class="grow" placeholder="Song name, e.g. aarzu" aria-label="Song name"><button class="btn">Run</button></div><div class="out"></div><pre hidden></pre>
+<div class="row wrapr"><select aria-label="Endpoint"><option value="search">search</option><option value="audio">audio</option><option value="video">video</option><option value="flac">flac</option><option value="suggest">suggest</option><option value="artist">artist</option><option value="trending">trending</option><option value="terabox">terabox</option><option value="ig">ig</option><option value="spotify">spotify</option></select><input class="grow" placeholder="Song name, e.g. aarzu" aria-label="Song name"><button class="btn">Run</button></div><div class="out"></div><pre hidden></pre>
 <h3 class="mt">Your request</h3><pre class="cp">${esc(B)}/api/search?q=aarzu&amp;key=${esc(tk.key)}
 
 curl "${esc(B)}/api/search?q=aarzu" -H "x-api-key: ${esc(tk.key)}"</pre></div>` : '';
@@ -929,7 +931,9 @@ const openapi = (B, s) => {
       '/api/terabox': op('Downloader', 'Terabox', 'Resolves a Terabox share link into direct download links, filename, size and thumbnail.', 'Search', [P.url('Terabox share URL.', 'https://terabox.com/s/1example')],
         json({ success: true, title: 'video.mp4', size: '45.20 MB', thumbnail: 'https://...', download_url: 'https://...', files: [{ filename: 'video.mp4', size_formatted: '45.20 MB', download_url: 'https://...' }] })),
       '/api/ig': op('Downloader', 'Instagram', 'Downloads public Instagram Reels, Posts, Carousels, and IGTV videos.', 'Search', [P.url('Instagram Reel or Post URL.', 'https://www.instagram.com/reel/example/')],
-        json({ success: true, type: 'video', shortcode: 'example', author: 'username', thumbnail: 'https://...', download_url: 'https://...', media: [{ type: 'video', url: 'https://...', thumbnail: 'https://...' }] }))
+        json({ success: true, type: 'video', shortcode: 'example', author: 'username', thumbnail: 'https://...', download_url: 'https://...', media: [{ type: 'video', url: 'https://...', thumbnail: 'https://...' }] })),
+      '/api/spotify': op('Audio', 'Spotify Audio', 'Resolves any Spotify track link or song name and streams direct playable audio (pass ?info=1 for metadata JSON).', 'Audio', [P.url('Spotify track URL (or pass ?q= song name).', 'https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT')],
+        media('audio/*', { success: true, source: 'spotify', title: 'Track Title', artist: 'Artist Name', query: 'Artist Name Track Title' }), rangeNote)
     },
     components: {
       securitySchemes: { ApiKeyHeader: { type: 'apiKey', in: 'header', name: 'x-api-key' }, ApiKeyQuery: { type: 'apiKey', in: 'query', name: 'key' } },
@@ -948,7 +952,8 @@ const ALL_EPS = [
   ['artist', 'Artist ki info aur uske songs.', [['name', 'Haan', 'Artist ka naam']], 'name=arijit+singh'],
   ['trending', 'Abhi trending songs.', [['n', 'Nahi', 'Kitne songs (1–100)']], 'n=20'],
   ['terabox', 'Terabox link ko direct stream/download karta hai (default). Folder ke liye ?index=N, metadata ke liye ?info=1, ya ?zip=1 use karo.', [['url', 'Haan', 'Terabox share URL (ya ?terabox=...)'], ['index', 'Nahi', 'Folder me se file index (0, 1, ...)'], ['info', 'Nahi', '1 = sirf JSON metadata'], ['zip', 'Nahi', '1 = sabhi files .zip me download']], 'url=https://terabox.com/s/1example'],
-  ['ig', 'Instagram Reel, Post aur Carousel downloader: single video/pic direct stream hota hai; carousel me sabhi videos aur sabhi pics ki list milti hai (?index=N, ?info=1, ?zip=1).', [['url', 'Haan', 'Instagram Reel / Post URL'], ['index', 'Nahi', 'Carousel item index (0, 1, ...)'], ['info', 'Nahi', '1 = sirf JSON metadata'], ['zip', 'Nahi', '1 = sabhi videos/pics .zip me']], 'url=https://www.instagram.com/reel/example/']
+  ['ig', 'Instagram Reel, Post aur Carousel downloader: single video/pic direct stream hota hai; carousel me sabhi videos aur sabhi pics ki list milti hai (?index=N, ?info=1, ?zip=1).', [['url', 'Haan', 'Instagram Reel / Post URL'], ['index', 'Nahi', 'Carousel item index (0, 1, ...)'], ['info', 'Nahi', '1 = sirf JSON metadata'], ['zip', 'Nahi', '1 = sabhi videos/pics .zip me']], 'url=https://www.instagram.com/reel/example/'],
+  ['spotify', 'Spotify track link ya song name do — seedha direct audio stream return karta hai (?info=1 se JSON metadata milta hai).', [['url', 'Haan*', 'Spotify track URL (*ya ?q= song name)'], ['q', 'Nahi', 'Song / artist naam (agar ?url= nahi diya)'], ['info', 'Nahi', '1 = sirf resolved metadata JSON']], 'url=https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT']
 ];
 app.get('/redocs', wrap(async (req, res) => {
   const [u, s] = await Promise.all([me(req), getSet()]), B = `${req.protocol}://${req.get('host')}`;

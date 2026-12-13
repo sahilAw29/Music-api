@@ -70,15 +70,16 @@ const T = document.getElementById('tester');
 if (T) {
   const sel = T.querySelector('select'), inp = T.querySelector('input'), btn = T.querySelector('.row .btn'), out = T.querySelector('.out'), pre = T.querySelector('pre:not(.cp)');
   // each endpoint's main param + input hint
-  const PARAM = { artist: 'name', trending: 'n', terabox: 'url', ig: 'url' };
-  const HINT = { search: 'Song name, e.g. aarzu', audio: 'Song name, e.g. aarzu', video: 'Song name, e.g. aarzu', flac: 'Song name, e.g. ishq', suggest: 'Text, e.g. arijit', artist: 'Artist name, e.g. arijit singh', trending: 'How many songs, e.g. 20 (optional)', terabox: 'Terabox URL, e.g. https://terabox.com/s/1...', ig: 'Instagram Reel/Post URL' };
+  const PARAM = { artist: 'name', trending: 'n', terabox: 'url', ig: 'url', spotify: 'url' };
+  const HINT = { search: 'Song name, e.g. aarzu', audio: 'Song name, e.g. aarzu', video: 'Song name, e.g. aarzu', flac: 'Song name, e.g. ishq', suggest: 'Text, e.g. arijit', artist: 'Artist name, e.g. arijit singh', trending: 'How many songs, e.g. 20 (optional)', terabox: 'Terabox URL, e.g. https://terabox.com/s/1...', ig: 'Instagram Reel/Post URL', spotify: 'Spotify track URL or song name' };
   sel.onchange = () => { inp.placeholder = HINT[sel.value] || ''; };
   const run = async () => {
     const ep = sel.value, q = inp.value.trim(); if (!q && ep !== 'trending') return inp.focus();
     btn.disabled = true; out.innerHTML = '<span class="mu">Loading…</span>'; pre.hidden = true;
-    let qs = q ? `${PARAM[ep] || 'q'}=${encodeURIComponent(q)}` : ''; if (ep === 'suggest') qs += '&hl=en';
+    const pKey = ep === 'spotify' && !/^https?:\/\//i.test(q) ? 'q' : (PARAM[ep] || 'q');
+    let qs = q ? `${pKey}=${encodeURIComponent(q)}` : ''; if (ep === 'suggest') qs += '&hl=en';
     const url = `/api/${ep}` + (qs ? '?' + qs : '');
-    if (ep === 'audio' || ep === 'video' || ep === 'flac' || ep === 'terabox' || ep === 'ig') {
+    if (ep === 'audio' || ep === 'video' || ep === 'flac' || ep === 'terabox' || ep === 'ig' || ep === 'spotify') {
       const src = url + (qs ? '&' : '?') + 'key=' + encodeURIComponent(T.dataset.key);
       const dl = `<a class="btn g s" href="${src}" download>Download ${ep === 'terabox' || ep === 'ig' ? 'file' : ep}</a>`;
       if (ep === 'ig') {

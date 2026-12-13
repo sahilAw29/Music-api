@@ -10,7 +10,8 @@ const EP = {
   artist:   { path: '/artist',     bucket: 'search', params: ['name'],    need: 'name' }, // artist info + songs
   trending: { path: '/trending',   bucket: 'search', params: ['n'],       need: null },   // trending songs, n optional
   terabox:  { path: '/terabox',    bucket: 'terabox', params: ['url', 'terabox', 'index', 'stream', 'info', 'json', 'zip'], need: null, custom: true }, // Terabox downloader
-  ig:       { path: '/ig',         bucket: 'ig',      params: ['url', 'stream', 'index', 'info', 'json', 'zip'], need: 'url', custom: true }  // Instagram downloader
+  ig:       { path: '/ig',         bucket: 'ig',      params: ['url', 'stream', 'index', 'info', 'json', 'zip'], need: 'url', custom: true }, // Instagram downloader
+  spotify:  { path: '/spotify',    bucket: 'audio',   params: ['url', 'q', 'info', 'json'], need: null, custom: true } // Spotify link / song -> audio stream
 };
 
 const CACHE_TTL = 60 * 60 * 1000;
@@ -659,8 +660,107 @@ async function extractIg(rawUrl, s) {
   return outRes;
 }
 
+const spCache = new Map();
+const SP_RE = /open\.spotify\.com\/(?:intl-[a-z-]+\/)?(track|album|playlist|episode)\/([A-Za-z0-9]+)/i;
+async function resolveSpotifyMeta(rawInput) {
+  const clean = String(rawInput || '').trim();
+  const hit = spCache.get(clean);
+  if (hit && hit.exp > Date.now()) return hit.meta;
+  let targetUrl = clean, spMatch = SP_RE.exec(targetUrl);
+  if (/^https?:\/\/(?:spotify\.link|spoti\.fi)\//i.test(targetUrl)) {
+    try {
+      const red = await fetchWithTimeout(targetUrl, { headers: { 'User-Agent': UA }, redirect: 'follow' }, 8000);
+      if (red?.url) { targetUrl = red.url; spMatch = SP_RE.exec(targetUrl) || spMatch; }
+    } catch {}
+  }
+  let meta = { source: spMatch ? 'spotify' : 'search', title: null, artist: null, duration: 0, thumbnail: null, spotifyUrl: spMatch ? targetUrl : null, query: clean };
+  if (spMatch) {
+    const kind = spMatch[1].toLowerCase(), id = spMatch[2];
+    const normUrl = `https://open.spotify.com/${kind}/${id}`;
+    meta.spotifyUrl = normUrl;
+    const [embRes, oembRes] = await Promise.all([
+      fetchWithTimeout(`https://open.spotify.com/embed/${kind}/${id}`, { headers: { 'User-Agent': UA } }, 9000).then(r => r.ok ? r.text() : '').catch(() => ''),
+      fetchWithTimeout(`https://open.spotify.com/oembed?url=${encodeURIComponent(normUrl)}`, { headers: { 'User-Agent': UA } }, 7000).then(r => r.ok ? r.json() : null).catch(() => null)
+    ]);
+    if (embRes) {
+      const nm = /<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i.exec(embRes);
+      if (nm) {
+        try {
+          const d = JSON.parse(nm[1]);
+          const ent = d?.props?.pageProps?.state?.data?.entity || {};
+          meta.title = ent.name || ent.title || meta.title;
+          if (Array.isArray(ent.artists) && ent.artists.length) meta.artist = ent.artists.map(a => a?.name).filter(Boolean).join(', ');
+          else if (ent.subtitle) meta.artist = ent.subtitle;
+          if (ent.duration) meta.duration = Math.round(Number(ent.duration) / 1000);
+          const imgs = ent.visualIdentity?.image || ent.coverArt?.sources || [];
+          if (imgs.length) meta.thumbnail = imgs[0].url || meta.thumbnail;
+        } catch {}
+      }
+    }
+    if (oembRes) {
+      meta.title = meta.title || oembRes.title || null;
+      meta.artist = meta.artist || oembRes.author_name || null;
+      meta.thumbnail = meta.thumbnail || oembRes.thumbnail_url || null;
+    }
+    meta.query = [meta.artist, meta.title].filter(Boolean).join(' ').trim() || clean;
+  } else {
+    // Text song query: enrich via Deezer -> iTunes (from fastmusic.zip music.py)
+    let found = null;
+    try {
+      const dr = await fetchWithTimeout(`https://api.deezer.com/search?q=${encodeURIComponent(clean)}&limit=1`, { headers: { 'User-Agent': UA } }, 5000);
+      if (dr.ok) {
+        const it = (await dr.json().catch(() => null))?.data?.[0];
+        if (it?.title) found = { title: it.title, artist: it.artist?.name || '', duration: Number(it.duration || 0), thumbnail: it.album?.cover_big || it.album?.cover_medium || null };
+      }
+    } catch {}
+    if (!found) {
+      try {
+        const ir = await fetchWithTimeout(`https://itunes.apple.com/search?term=${encodeURIComponent(clean)}&entity=song&limit=1`, { headers: { 'User-Agent': UA } }, 5000);
+        if (ir.ok) {
+          const it = (await ir.json().catch(() => null))?.results?.[0];
+          if (it?.trackName) found = { title: it.trackName, artist: it.artistName || '', duration: Math.round(Number(it.trackTimeMillis || 0) / 1000), thumbnail: (it.artworkUrl100 || '').replace('100x100', '600x600') || null };
+        }
+      } catch {}
+    }
+    if (found) {
+      meta.title = found.title; meta.artist = found.artist || null; meta.duration = found.duration; meta.thumbnail = found.thumbnail;
+      meta.query = [found.artist, found.title].filter(Boolean).join(' ').trim() || clean;
+    }
+  }
+  spCache.set(clean, { meta, exp: Date.now() + 600000 });
+  return meta;
+}
+
+async function handleSpotify(o, s, cacheKey, res, req) {
+  const raw = (o.url || o.q || '').trim();
+  if (!raw) { res.status(400).json({ success: false, error: 'Missing url or q parameter (pass a Spotify link or song name).' }); return 400; }
+  const meta = await resolveSpotifyMeta(raw);
+  if (o.info === '1' || o.info === 'true' || o.json === '1') {
+    const body = { success: true, ...meta, stream_url: `/api/spotify?${o.url ? 'url' : 'q'}=${encodeURIComponent(raw)}` };
+    const buf = Buffer.from(JSON.stringify(body));
+    putJson(cacheKey, { buf, type: 'application/json; charset=utf-8', exp: Date.now() + JSON_TTL });
+    res.set('X-Cache', 'MISS').status(200).type('application/json').send(buf);
+    return 200;
+  }
+  const base = s.useBackup && s.upstream2 ? s.upstream2 : s.upstream;
+  const alt = s.useBackup ? s.upstream : s.upstream2;
+  const aqs = 'q=' + encodeURIComponent(meta.query);
+  const ack = base + '|audio|' + aqs;
+  const range = req?.get?.('range');
+  const hit = cached(ack);
+  if (hit) return slice(hit, range, res);
+  const ac = new AbortController();
+  let r = await open(base, 'audio', aqs, null, ac).catch(() => null);
+  if ((!r || r.status >= 500) && alt && alt !== base) { cancel(r); r = await open(alt, 'audio', aqs, null, ac).catch(() => null); }
+  if (!r) { res.status(502).json({ success: false, error: 'Spotify audio upstream error, try again.' }); return 502; }
+  if (meta.title) res.set('X-Spotify-Title', encodeURIComponent(meta.title));
+  res.set('X-Spotify-Query', encodeURIComponent(meta.query));
+  return await send(r, req, res, ack, ac);
+}
+
 async function handleCustom(ep, o, s, cacheKey, res, req) {
   if (ep === 'terabox') return handleTerabox(o, s, cacheKey, res, req);
+  if (ep === 'spotify') return handleSpotify(o, s, cacheKey, res, req);
   const out = await extractIg(o.url, s);
   const list = out.body.media || [];
 
