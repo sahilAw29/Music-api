@@ -92,7 +92,7 @@ ${nav ? `<header class="topnav"><div class="topnav-in"><a class="brand" href="/"
 <main>${body}</main>${nav ? FOOT : ''}<script src="/app.js?v=${V}"></script>${src.map(s => `<script src="${s}"></script>`).join('')}${script ? `<script>${script}</script>` : ''}</body></html>`;
 
 /* ── KEY-PROTECTED API ── */
-const { EP, open, send, slice, cached, cancel, cacheStats, clearCache, handleCustom } = require('./proxy');
+const { EP, open, send, slice, cached, cancel, cacheStats, clearCache, handleCustom, openSaavnAudio } = require('./proxy');
 const hits = new Map(); setInterval(() => hits.clear(), 60000).unref();
 // a played song/video: its seek (Range) requests in the next 30 min are free (no quota, no req/min)
 const paid = new Map(); setInterval(() => { const n = Date.now(); for (const [k, v] of paid) if (v < n) paid.delete(k); }, 60000).unref();
@@ -184,7 +184,12 @@ app.get('/api/:ep', async (req, res) => {
     const up = open(base, ep, P.qs, range, ac).then(r => ((!r || r.status >= 500) && alt && alt !== base) ? (cancel(r), open(alt, ep, P.qs, range, ac)) : r).catch(() => (alt && alt !== base) ? open(alt, ep, P.qs, range, ac).catch(() => null) : null);
     if (!(await takeQuota())) { ac.abort(); up.then(cancel); return done(429, { error: LIMIT }); }
     if (!free) paid.set(pk, Date.now() + 30 * 60000);
-    const r = await up;
+    let r = await up;
+    if ((!r || r.status >= 500) && ep === 'audio' && P.o.q) {
+      cancel(r);
+      const sr = await openSaavnAudio(P.o.q, ac);
+      if (sr) r = sr;
+    }
     if (!r) { refund(); return done(502, { error: 'Upstream error, try again.' }); }
     if (r.status >= 400) refund();
     let status; try { status = await send(r, req, res, ck, ac); } catch { refund(); if (!res.headersSent) return done(502, { error: 'Upstream error, try again.' }); return res.destroy(); }

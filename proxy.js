@@ -660,6 +660,67 @@ async function extractIg(rawUrl, s) {
   return outRes;
 }
 
+const saavnCache = new Map();
+const _normWords = s => String(s || '').toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean);
+const _matchScore = (q, cand) => {
+  const a = new Set(_normWords(q)), b = new Set(_normWords(cand));
+  if (!a.size || !b.size) return 0;
+  let ov = 0; for (const w of a) if (b.has(w)) ov++;
+  return ov ? (0.65 * (ov / a.size) + 0.35 * (ov / b.size)) : 0;
+};
+
+async function resolveSaavnTrack(query) {
+  const clean = String(query || '').trim();
+  if (!clean) return null;
+  const hit = saavnCache.get(clean);
+  if (hit && hit.exp > Date.now()) return hit.track;
+  const urls = [
+    `https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(clean)}&limit=5`,
+    `https://jiosaavn-api-privatecvc2.vercel.app/search/songs?query=${encodeURIComponent(clean)}&limit=5`
+  ];
+  for (const u of urls) {
+    try {
+      const r = await fetchWithTimeout(u, { headers: { 'User-Agent': UA } }, 7000);
+      if (!r.ok) continue;
+      const j = await r.json().catch(() => null);
+      const list = j?.data?.results || [];
+      if (!Array.isArray(list) || !list.length) continue;
+      const scored = list.map(s => {
+        const title = String(s.name || s.title || '').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+        const artist = s.artists?.primary ? s.artists.primary.map(a => a.name).filter(Boolean).join(', ') : String(s.primaryArtists || '');
+        const dls = Array.isArray(s.downloadUrl) ? s.downloadUrl : [];
+        const bestDl = dls.find(d => /320/.test(d.quality || '')) || dls.find(d => /160/.test(d.quality || '')) || dls[dls.length - 1];
+        const audioUrl = bestDl?.url || bestDl?.link || '';
+        const imgs = Array.isArray(s.image) ? s.image : [];
+        const thumb = (imgs[imgs.length - 1]?.url || imgs[imgs.length - 1]?.link || null);
+        return { title, artist, duration: Number(s.duration || 0), thumbnail: thumb, audioUrl, sc: _matchScore(clean, `${artist} ${title}`) };
+      }).filter(t => t.audioUrl);
+      if (!scored.length) continue;
+      scored.sort((a, b) => b.sc - a.sc);
+      const best = scored[0];
+      if (best.sc >= 0.25 || list.length === 1) {
+        saavnCache.set(clean, { track: best, exp: Date.now() + 600000 });
+        return best;
+      }
+      // Single-word or broad match: return top hit if title contains query word
+      const qw = _normWords(clean)[0];
+      const fallback = scored.find(t => t.title.toLowerCase().includes(qw)) || best;
+      saavnCache.set(clean, { track: fallback, exp: Date.now() + 600000 });
+      return fallback;
+    } catch {}
+  }
+  return null;
+}
+
+async function openSaavnAudio(query, ac) {
+  const tr = await resolveSaavnTrack(query);
+  if (!tr?.audioUrl) return null;
+  try {
+    const r = await fetch(tr.audioUrl, { headers: { 'User-Agent': UA }, signal: ac?.signal });
+    return r.ok ? r : (cancel(r), null);
+  } catch { return null; }
+}
+
 const spCache = new Map();
 const SP_RE = /open\.spotify\.com\/(?:intl-[a-z-]+\/)?(track|album|playlist|episode)\/([A-Za-z0-9]+)/i;
 async function resolveSpotifyMeta(rawInput) {
@@ -704,28 +765,20 @@ async function resolveSpotifyMeta(rawInput) {
     }
     meta.query = [meta.artist, meta.title].filter(Boolean).join(' ').trim() || clean;
   } else {
-    // Text song query: enrich via Deezer -> iTunes (from fastmusic.zip music.py)
-    let found = null;
-    try {
-      const dr = await fetchWithTimeout(`https://api.deezer.com/search?q=${encodeURIComponent(clean)}&limit=1`, { headers: { 'User-Agent': UA } }, 5000);
-      if (dr.ok) {
-        const it = (await dr.json().catch(() => null))?.data?.[0];
-        if (it?.title) found = { title: it.title, artist: it.artist?.name || '', duration: Number(it.duration || 0), thumbnail: it.album?.cover_big || it.album?.cover_medium || null };
-      }
-    } catch {}
-    if (!found) {
+    // Plain song name: keep user's exact query for playback, enrich display metadata via JioSaavn/Deezer/iTunes
+    const sv = await resolveSaavnTrack(clean);
+    if (sv) {
+      meta.title = sv.title; meta.artist = sv.artist || null; meta.duration = sv.duration; meta.thumbnail = sv.thumbnail;
+    } else {
       try {
-        const ir = await fetchWithTimeout(`https://itunes.apple.com/search?term=${encodeURIComponent(clean)}&entity=song&limit=1`, { headers: { 'User-Agent': UA } }, 5000);
-        if (ir.ok) {
-          const it = (await ir.json().catch(() => null))?.results?.[0];
-          if (it?.trackName) found = { title: it.trackName, artist: it.artistName || '', duration: Math.round(Number(it.trackTimeMillis || 0) / 1000), thumbnail: (it.artworkUrl100 || '').replace('100x100', '600x600') || null };
+        const dr = await fetchWithTimeout(`https://api.deezer.com/search?q=${encodeURIComponent(clean)}&limit=1`, { headers: { 'User-Agent': UA } }, 5000);
+        if (dr.ok) {
+          const it = (await dr.json().catch(() => null))?.data?.[0];
+          if (it?.title) { meta.title = it.title; meta.artist = it.artist?.name || null; meta.duration = Number(it.duration || 0); meta.thumbnail = it.album?.cover_big || it.album?.cover_medium || null; }
         }
       } catch {}
     }
-    if (found) {
-      meta.title = found.title; meta.artist = found.artist || null; meta.duration = found.duration; meta.thumbnail = found.thumbnail;
-      meta.query = [found.artist, found.title].filter(Boolean).join(' ').trim() || clean;
-    }
+    meta.query = clean;
   }
   spCache.set(clean, { meta, exp: Date.now() + 600000 });
   return meta;
@@ -744,14 +797,26 @@ async function handleSpotify(o, s, cacheKey, res, req) {
   }
   const base = s.useBackup && s.upstream2 ? s.upstream2 : s.upstream;
   const alt = s.useBackup ? s.upstream : s.upstream2;
-  const aqs = 'q=' + encodeURIComponent(meta.query);
-  const ack = base + '|audio|' + aqs;
+  const ack = 'spotify|' + meta.query.toLowerCase();
   const range = req?.get?.('range');
   const hit = cached(ack);
   if (hit) return slice(hit, range, res);
   const ac = new AbortController();
-  let r = await open(base, 'audio', aqs, null, ac).catch(() => null);
-  if ((!r || r.status >= 500) && alt && alt !== base) { cancel(r); r = await open(alt, 'audio', aqs, null, ac).catch(() => null); }
+  const cands = [meta.query, meta.title, raw].filter((v, i, a) => v && a.indexOf(v) === i);
+  let r = null;
+  for (const qTry of cands) {
+    r = await openSaavnAudio(qTry, ac);
+    if (r) break;
+  }
+  if (!r) {
+    for (const qTry of cands) {
+      const aqs = 'q=' + encodeURIComponent(qTry);
+      r = await open(base, 'audio', aqs, null, ac).catch(() => null);
+      if (r && r.ok) break;
+      if (alt && alt !== base) { cancel(r); r = await open(alt, 'audio', aqs, null, ac).catch(() => null); if (r && r.ok) break; }
+      cancel(r); r = null;
+    }
+  }
   if (!r) { res.status(502).json({ success: false, error: 'Spotify audio upstream error, try again.' }); return 502; }
   if (meta.title) res.set('X-Spotify-Title', encodeURIComponent(meta.title));
   res.set('X-Spotify-Query', encodeURIComponent(meta.query));
@@ -813,4 +878,4 @@ async function handleCustom(ep, o, s, cacheKey, res, req) {
 const cacheStats = () => ({ entries: cache.size, bytes: cacheBytes, jsonEntries: jcache.size });
 const clearCache = () => { cache.clear(); jcache.clear(); inflight.clear(); cacheBytes = 0; };
 
-module.exports = { EP, open, send, slice, cached, cancel, parseRange, cacheStats, clearCache, inflight, handleCustom };
+module.exports = { EP, open, send, slice, cached, cancel, parseRange, cacheStats, clearCache, inflight, handleCustom, openSaavnAudio };
